@@ -6,18 +6,81 @@ import vm from 'node:vm';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import * as asar from '@electron/asar';
+import {
+    disableAutoPatchSetup,
+    enableAutoPatchSetup,
+    getLogPath,
+    getRegistryPath,
+    isLogonTaskInstalled,
+    readModsRegistry,
+    readVersionLocks,
+    registerModInRegistry,
+    unregisterModFromRegistry
+} from './autopatch.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-export const PATCH_MARKER = '/* ANTIGRAVITY PERSIAN RTL v1.2 */';
+export const MOD_NAME = 'antigravity-rtl';
+export const MOD_ORDER = 10;
+export const DEFAULT_VERSION = '1.4.0';
+
+function readSelfPackageVersion() {
+    try {
+        const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, '..', 'package.json'), 'utf8'));
+        return typeof pkg.version === 'string' ? pkg.version : DEFAULT_VERSION;
+    } catch {
+        return DEFAULT_VERSION;
+    }
+}
+
+export const PACKAGE_VERSION = readSelfPackageVersion();
+
+function getSelfModInfo() {
+    return {
+        name: MOD_NAME,
+        patcherPath: __filename,
+        repatcherPath: path.join(__dirname, 'post-update-repatch.mjs'),
+        silentLaunchPath: path.join(__dirname, 'silent-launch.mjs'),
+        nodePath: process.execPath,
+        version: readSelfPackageVersion(),
+        order: MOD_ORDER
+    };
+}
+
+export const PATCH_MARKER = '/* ANTIGRAVITY PERSIAN RTL v1.4 */';
 export const PATCH_END = '/* END ANTIGRAVITY PERSIAN RTL */';
-export const ANCHOR = 'void win.loadURL(url);';
+export const ANCHOR = 'void loadHubWindowUrl(win, url, { skipBootstrapMint });';
+export const LEGACY_ANCHOR = 'void win.loadURL(url);';
+
+const ANCHOR_PATTERNS = [
+    /\bvoid\s+loadHubWindowUrl\(\s*win\s*,\s*url(?:\s*,\s*(?:\{[^;\n]*\}|[A-Za-z_$][\w$.]*))?\s*\)\s*;/,
+    /\bvoid\s+win\.loadURL\(\s*url\s*\)\s*;/
+];
 
 const CURRENT_BLOCK_RE = /\/\* ANTIGRAVITY PERSIAN RTL[\s\S]*?\/\* END ANTIGRAVITY PERSIAN RTL \*\//;
+const PAYLOAD_HASH_RE = /\/\* AG_RTL_PAYLOAD_SHA256:\s*([0-9a-f]{12,64})\s*\*\//i;
 const HARDENED_BLOCK_RE = /\/\* ANTIGRAVITY RTL HARDENED[\s\S]*?\/\* END ANTIGRAVITY RTL HARDENED \*\//;
 const LEGACY_BLOCK_RE = /\/\* (?:ANTIGRAVITY RTL PATCH|FALIZ RTL CORE|FANTIGRAVITY RTL CORE) \*\/[\s\S]*?\/\* END (?:ANTIGRAVITY RTL PATCH|FALIZ RTL CORE|FANTIGRAVITY RTL CORE) \*\//;
+const WRAPPED_ANCHOR_TAIL_RE = /(void\s+(?:win\.loadURL|loadHubWindowUrl)\([^\n;]*\);)\s*\/\* END [^*]+\*\/\s*$/;
 const CONTEXT_BLOCK_RE = /\/\* ANTIGRAVITY CONTEXT MONITOR[\s\S]*?\/\* END ANTIGRAVITY CONTEXT MONITOR \*\/\r?\n?/;
+
+export function findInjectionAnchor(code) {
+    if (typeof code !== 'string') return null;
+    for (const pattern of ANCHOR_PATTERNS) {
+        const match = pattern.exec(code);
+        if (match) return match[0];
+    }
+    return null;
+}
+
+export function extractPayloadHash(code) {
+    if (typeof code !== 'string') return null;
+    const blockMatch = CURRENT_BLOCK_RE.exec(code);
+    if (!blockMatch) return null;
+    const hashMatch = PAYLOAD_HASH_RE.exec(blockMatch[0]);
+    return hashMatch ? hashMatch[1].toLowerCase() : null;
+}
 
 const ASAR_BLOCK_SIZE = 4 * 1024 * 1024;
 const FONT_REL_PATH = 'dist/Vazirmatn-Variable.woff2';
@@ -94,7 +157,7 @@ function wrapFsError(err, action, targetPath) {
         return new PatchError('PERMISSION_DENIED', `Permission denied while attempting to ${action}: ${targetPath}`, {
             causeText: 'The installation directory requires elevated privileges (for example Program Files or a system directory).',
             fix: process.platform === 'win32'
-                ? 'Right-click Launch-Antigravity-RTL.bat (or PowerShell) and choose "Run as administrator".'
+                ? 'Right-click Launch-All-Antigravity-Mods.bat (or PowerShell) and choose "Run as administrator".'
                 : 'Run the command with sufficient permissions (or sudo) for the installation folder.',
             details: { path: targetPath, sysCode: code }
         });
@@ -224,11 +287,25 @@ function hasAnyContextComment(code) {
     return code.includes('/* ANTIGRAVITY CONTEXT MONITOR');
 }
 
+function stripMatchedBlock(code, blockRe) {
+    const match = blockRe.exec(code);
+    if (!match) return null;
+    const innerAnchor = WRAPPED_ANCHOR_TAIL_RE.exec(match[0]);
+    if (innerAnchor) {
+        return code.slice(0, match.index) + innerAnchor[1] + code.slice(match.index + match[0].length);
+    }
+    let end = match.index + match[0].length;
+    if (code.slice(end, end + 2) === '\r\n') end += 2;
+    else if (code[end] === '\n') end += 1;
+    return code.slice(0, match.index) + code.slice(end);
+}
+
 function stripAnyPatch(code) {
-    if (CURRENT_BLOCK_RE.test(code)) return code.replace(CURRENT_BLOCK_RE, ANCHOR);
-    if (HARDENED_BLOCK_RE.test(code)) return code.replace(HARDENED_BLOCK_RE, ANCHOR);
-    if (LEGACY_BLOCK_RE.test(code)) return code.replace(LEGACY_BLOCK_RE, ANCHOR);
-    return null;
+    return (
+        stripMatchedBlock(code, CURRENT_BLOCK_RE) ??
+        stripMatchedBlock(code, HARDENED_BLOCK_RE) ??
+        stripMatchedBlock(code, LEGACY_BLOCK_RE)
+    );
 }
 
 function stripAllKnownMods(code) {
@@ -258,6 +335,11 @@ function inspectBackup(backupPath) {
 
 export function getPatchStatus(asarPath) {
     const checkedPaths = asarPath ? [asarPath] : getCandidateAppAsarPaths();
+    let expectedPayloadHash = null;
+    try {
+        expectedPayloadHash = computeExpectedPayloadHash();
+    } catch {}
+
     if (!asarPath || !fs.existsSync(asarPath)) {
         return {
             exists: false,
@@ -265,6 +347,7 @@ export function getPatchStatus(asarPath) {
             running: false,
             hasBackup: false,
             backupState: 'none',
+            expectedPayloadHash,
             checkedPaths
         };
     }
@@ -277,26 +360,37 @@ export function getPatchStatus(asarPath) {
                 asarPath,
                 running: false,
                 hasBackup: false,
-                backupState: 'none'
+                backupState: 'none',
+                expectedPayloadHash
             };
         }
         const utils = readUtilsFromAsar(asarPath);
         const hasFont = hasAsarEntry(asarPath, FONT_REL_PATH);
+        const installedPayloadHash = extractPayloadHash(utils);
         let state = 'unpatched';
         if (utils.includes(PATCH_MARKER) && hasFont) {
-            state = 'patched';
+            if (expectedPayloadHash && installedPayloadHash === expectedPayloadHash) {
+                state = 'patched';
+            } else {
+                state = 'legacy_or_stale';
+            }
         } else if (hasAnyRtlComment(utils)) {
             state = 'legacy_or_stale';
         }
+        const anchorMatch = findInjectionAnchor(utils);
         const backupInfo = inspectBackup(`${asarPath}.bak`);
         return {
             exists: true,
             asarPath,
             appVersion: readAppVersionFromAsar(asarPath),
             state,
+            payloadHash: installedPayloadHash,
+            expectedPayloadHash,
+            needsUpgrade: state === 'legacy_or_stale',
             hasFont,
             contextMonitorPresent: hasAnyContextComment(utils),
-            hasAnchor: utils.includes(ANCHOR) || state !== 'unpatched',
+            hasAnchor: Boolean(anchorMatch) || state !== 'unpatched',
+            anchorMatch,
             hasBackup: backupInfo.exists,
             backupState: backupInfo.state,
             running: isAntigravityRunningForAsar(asarPath)
@@ -308,6 +402,9 @@ export function getPatchStatus(asarPath) {
             asarPath,
             state: 'corrupt',
             corruptReason: err.message,
+            payloadHash: null,
+            expectedPayloadHash,
+            needsUpgrade: false,
             hasFont: false,
             hasAnchor: false,
             hasBackup: backupInfo.exists,
@@ -455,16 +552,39 @@ function readBundleAssets() {
     };
 }
 
+export function computeExpectedPayloadHash() {
+    return buildStampedPayload().payloadHash;
+}
+
+function buildStampedPayload(assets = readBundleAssets()) {
+    const rendered = assets.runtimeTemplate.replace('__BIDI_ENGINE__', () => JSON.stringify(assets.engineCode)).trimEnd();
+    const normalized = rendered.replace(/\r\n/g, '\n');
+    const hash = crypto.createHash('sha256');
+    hash.update(normalized, 'utf8');
+    hash.update(assets.fontBuf);
+    const payloadHash = hash.digest('hex').slice(0, 16);
+    const hashComment = `/* AG_RTL_PAYLOAD_SHA256: ${payloadHash} */`;
+    let runtimeCode;
+    if (normalized.startsWith(PATCH_MARKER)) {
+        runtimeCode = PATCH_MARKER + '\n' + hashComment + normalized.slice(PATCH_MARKER.length);
+    } else {
+        runtimeCode = PATCH_MARKER + '\n' + hashComment + '\n' + normalized;
+    }
+    return { payloadHash, runtimeCode };
+}
+
 export function buildInjectedUtils(cleanUtilsCode) {
-    if (!cleanUtilsCode.includes(ANCHOR)) {
-        throw new PatchError('ANCHOR_NOT_FOUND', `Injection anchor "${ANCHOR}" not found in ${UTILS_REL_PATH}.`, {
+    const anchor = findInjectionAnchor(cleanUtilsCode);
+    if (!anchor) {
+        throw new PatchError('ANCHOR_NOT_FOUND', `Injection anchor not found in ${UTILS_REL_PATH} (expected loadHubWindowUrl or win.loadURL startup call).`, {
             causeText: 'This Antigravity release changed the internal startup hook inside dist/utils.js.',
             fix: 'Your original app.asar was NOT modified. Check for an updated release or report your Antigravity version on GitHub Issues.'
         });
     }
-    const { engineCode, runtimeTemplate } = readBundleAssets();
-    const runtimeCode = runtimeTemplate.replace('__BIDI_ENGINE__', () => JSON.stringify(engineCode));
-    const injected = cleanUtilsCode.replace(ANCHOR, () => runtimeCode.trimEnd());
+    const { runtimeCode } = buildStampedPayload();
+    const eol = cleanUtilsCode.includes('\r\n') ? '\r\n' : '\n';
+    const runtimeWithEol = eol === '\r\n' ? runtimeCode.replace(/\n/g, '\r\n') : runtimeCode;
+    const injected = cleanUtilsCode.replace(anchor, () => `${runtimeWithEol}${eol}${anchor}`);
     try {
         new vm.Script(injected, { filename: UTILS_REL_PATH });
     } catch (err) {
@@ -498,7 +618,7 @@ function assertValidAsarTarget(asarPath) {
     }
 }
 
-export function patchAsar(asarPath, { ifNeeded = false } = {}) {
+export function patchAsar(asarPath, { ifNeeded = false, homeDir = os.homedir(), forceRegistry = false } = {}) {
     assertValidAsarTarget(asarPath);
 
     const status = getPatchStatus(asarPath);
@@ -515,12 +635,13 @@ export function patchAsar(asarPath, { ifNeeded = false } = {}) {
         });
     }
     if (ifNeeded && status.state === 'patched') {
+        registerModInRegistry(getSelfModInfo(), { asarPath, homeDir, forceRegistry });
         return { changed: false, status: 'already_patched', asarPath, appVersion: status.appVersion || null };
     }
     if (status.running) {
         throw new PatchError('ANTIGRAVITY_RUNNING', 'Antigravity.exe is currently running and holding app.asar open.', {
             causeText: 'Windows locks open ASAR files while the Electron app or its System Tray process is running.',
-            fix: 'Quit Antigravity completely (check System Tray) or launch via Launch-Antigravity-RTL.bat.',
+            fix: 'Quit Antigravity completely (check System Tray) or launch via Launch-All-Antigravity-Mods.bat.',
             exitCode: 2
         });
     }
@@ -603,6 +724,9 @@ export function patchAsar(asarPath, { ifNeeded = false } = {}) {
     }
 
     const tmpPath = `${asarPath}.tmp-${process.pid}`;
+    const preWriteSnapshotPath = `${asarPath}.prewrite-${process.pid}`;
+    let hasPreWriteSnapshot = false;
+    let keepPreWriteSnapshot = false;
     try {
         rebuildAsarWithOverrides(asarPath, tmpPath, {
             [UTILS_REL_PATH]: Buffer.from(injectedUtils, 'utf8'),
@@ -610,16 +734,24 @@ export function patchAsar(asarPath, { ifNeeded = false } = {}) {
         });
 
         // Verify repacked archive reads back cleanly before replacing app.asar.
+        const expectedPayloadHash = computeExpectedPayloadHash();
         asar.uncache(tmpPath);
         asar.getRawHeader(tmpPath);
         const verifiedUtils = asar.extractFile(tmpPath, UTILS_REL_PATH).toString('utf8');
         new vm.Script(verifiedUtils, { filename: UTILS_REL_PATH });
         const verifiedFont = asar.extractFile(tmpPath, FONT_REL_PATH);
-        if (!verifiedUtils.includes(PATCH_MARKER) || !verifiedFont.equals(fontBuf)) {
+        if (!verifiedUtils.includes(PATCH_MARKER) || extractPayloadHash(verifiedUtils) !== expectedPayloadHash || !verifiedFont.equals(fontBuf)) {
             throw new PatchError('POST_PACK_VERIFY_FAILED', 'Post-pack ASAR verification failed.', {
-                causeText: 'Extracted utils.js or Vazirmatn-Variable.woff2 in the staged ASAR did not match expected contents.',
+                causeText: 'Extracted utils.js or Vazirmatn-Variable.woff2 in the staged ASAR did not match expected contents or payload SHA-256.',
                 fix: 'Your original app.asar was NOT overwritten. Retry once or verify disk health.'
             });
+        }
+
+        try {
+            fs.copyFileSync(asarPath, preWriteSnapshotPath);
+            hasPreWriteSnapshot = true;
+        } catch (snapErr) {
+            throw wrapFsError(snapErr, 'create pre-write snapshot of app.asar', preWriteSnapshotPath);
         }
 
         try {
@@ -627,25 +759,40 @@ export function patchAsar(asarPath, { ifNeeded = false } = {}) {
             asar.uncache(asarPath);
         } catch (writeErr) {
             let rolledBack = false;
-            if (inspectBackup(backupPath).state === 'clean') {
+            let rollbackSource = '';
+            if (hasPreWriteSnapshot && fs.existsSync(preWriteSnapshotPath)) {
+                try {
+                    fs.copyFileSync(preWriteSnapshotPath, asarPath);
+                    asar.uncache(asarPath);
+                    rolledBack = true;
+                    rollbackSource = 'pre-write snapshot';
+                } catch {}
+            }
+            if (!rolledBack && !hasSiblingMod && inspectBackup(backupPath).state === 'clean') {
                 try {
                     fs.copyFileSync(backupPath, asarPath);
                     asar.uncache(asarPath);
                     rolledBack = true;
+                    rollbackSource = 'clean backup';
                 } catch {}
             }
             const wrapped = wrapFsError(writeErr, 'write patched app.asar', asarPath);
             if (!rolledBack) {
-                wrapped.fix = `CRITICAL: Partial write occurred. Manually copy "${backupPath}" over "${asarPath}", or reinstall Antigravity Desktop.`;
+                keepPreWriteSnapshot = hasPreWriteSnapshot && fs.existsSync(preWriteSnapshotPath);
+                const manualSource = keepPreWriteSnapshot ? preWriteSnapshotPath : backupPath;
+                wrapped.fix = `CRITICAL: Partial write occurred and automatic rollback failed. Manually copy "${manualSource}" over "${asarPath}", or reinstall Antigravity Desktop.`;
             } else {
-                wrapped.causeText += ' Automatic rollback restored the original app.asar cleanly.';
+                wrapped.causeText = `${wrapped.causeText} Automatic rollback restored app.asar from ${rollbackSource}${hasSiblingMod ? ' (sibling mod preserved)' : ''}.`;
             }
             throw wrapped;
         }
 
+        registerModInRegistry(getSelfModInfo(), { asarPath, homeDir, forceRegistry });
         return {
             changed: true,
             status: 'patched',
+            upgraded: status.state === 'legacy_or_stale',
+            payloadHash: expectedPayloadHash,
             asarPath,
             backupPath,
             appVersion: status.appVersion || null
@@ -655,10 +802,14 @@ export function patchAsar(asarPath, { ifNeeded = false } = {}) {
     } finally {
         asar.uncache(tmpPath);
         fs.rmSync(tmpPath, { force: true });
+        if (!keepPreWriteSnapshot) {
+            asar.uncache(preWriteSnapshotPath);
+            fs.rmSync(preWriteSnapshotPath, { force: true });
+        }
     }
 }
 
-export function restoreAsar(asarPath, { strictBackup = false } = {}) {
+export function restoreAsar(asarPath, { strictBackup = false, homeDir = os.homedir(), forceRegistry = false } = {}) {
     assertValidAsarTarget(asarPath);
 
     if (isAntigravityRunningForAsar(asarPath)) {
@@ -698,6 +849,7 @@ export function restoreAsar(asarPath, { strictBackup = false } = {}) {
                 }
                 fs.copyFileSync(tmpPath, asarPath);
                 asar.uncache(asarPath);
+                unregisterModFromRegistry(MOD_NAME, { asarPath, homeDir, forceRegistry });
                 return {
                     restored: true,
                     mode: 'strip_preserve_sibling',
@@ -727,6 +879,7 @@ export function restoreAsar(asarPath, { strictBackup = false } = {}) {
                 });
             }
             fs.unlinkSync(backupPath);
+            unregisterModFromRegistry(MOD_NAME, { asarPath, homeDir, forceRegistry });
             return { restored: true, mode: 'exact_backup', asarPath, sha256: restoredHash };
         } catch (err) {
             throw wrapFsError(err, 'restore from app.asar.bak', asarPath);
@@ -738,6 +891,7 @@ export function restoreAsar(asarPath, { strictBackup = false } = {}) {
         if (backupInfo.exists && backupInfo.state === 'patched') {
             fs.rmSync(backupPath, { force: true });
         }
+        unregisterModFromRegistry(MOD_NAME, { asarPath, homeDir, forceRegistry });
         return {
             restored: false,
             mode: 'already_original',
@@ -773,6 +927,7 @@ export function restoreAsar(asarPath, { strictBackup = false } = {}) {
                 if (backupInfo.exists) {
                     fs.rmSync(backupPath, { force: true });
                 }
+                unregisterModFromRegistry(MOD_NAME, { asarPath, homeDir, forceRegistry });
                 return {
                     restored: true,
                     mode: 'strip_fallback',
@@ -872,7 +1027,9 @@ export function runDoctor(asarPath) {
         checks.push({
             id: 'anchor_check',
             status: st.hasAnchor ? 'PASS' : 'FAIL',
-            detail: st.hasAnchor ? `Startup hook "${ANCHOR}" verified.` : `Missing expected hook "${ANCHOR}" in ${UTILS_REL_PATH}.`,
+            detail: st.hasAnchor
+                ? `Startup hook ${st.anchorMatch ? `"${st.anchorMatch}"` : '(patched)'} verified.`
+                : `Missing expected startup hook (loadHubWindowUrl / win.loadURL) in ${UTILS_REL_PATH}.`,
             fix: st.hasAnchor ? '' : 'Report your Antigravity version on GitHub Issues.'
         });
         checks.push({
@@ -885,7 +1042,7 @@ export function runDoctor(asarPath) {
             id: 'process_lock',
             status: st.running ? 'WARN' : 'PASS',
             detail: st.running ? 'Antigravity.exe is currently running (close before patching/restoring).' : 'No locking Antigravity.exe process detected.',
-            fix: st.running ? 'Close Antigravity (and System Tray icon) or use Launch-Antigravity-RTL.bat.' : ''
+            fix: st.running ? 'Close Antigravity (and System Tray icon) or use Launch-All-Antigravity-Mods.bat.' : ''
         });
     }
 
@@ -901,6 +1058,7 @@ export function runDoctor(asarPath) {
 
 function parseCliArgs(argv) {
     const cmd = argv[0] && !argv[0].startsWith('-') ? argv[0] : 'status';
+    const subCmd = argv[1] && !argv[1].startsWith('-') ? argv[1] : 'status';
     let customPath = null;
     const idx = argv.indexOf('--path');
     if (idx !== -1) {
@@ -914,8 +1072,10 @@ function parseCliArgs(argv) {
     }
     return {
         cmd,
+        subCmd,
         ifNeeded: argv.includes('--if-needed'),
         strictBackup: argv.includes('--strict-backup'),
+        withLogonTask: argv.includes('--with-logon-task'),
         json: argv.includes('--json'),
         asarPath: resolveAsarTarget(customPath)
     };
@@ -942,10 +1102,50 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(__filename
             result = patchAsar(opts.asarPath, { ifNeeded: opts.ifNeeded });
         } else if (opts.cmd === 'restore') {
             result = restoreAsar(opts.asarPath, { strictBackup: opts.strictBackup });
+        } else if (opts.cmd === 'autopatch') {
+            if (opts.subCmd === 'register') {
+                assertValidAsarTarget(opts.asarPath);
+                const reg = registerModInRegistry(getSelfModInfo(), { asarPath: opts.asarPath });
+                result = {
+                    registered: true,
+                    mod: MOD_NAME,
+                    version: readSelfPackageVersion(),
+                    registryPath: getRegistryPath(),
+                    registeredMods: Object.keys((reg || readModsRegistry()).mods)
+                };
+            } else if (opts.subCmd === 'enable') {
+                assertValidAsarTarget(opts.asarPath);
+                registerModInRegistry(getSelfModInfo(), { asarPath: opts.asarPath });
+                result = enableAutoPatchSetup({
+                    asarPath: opts.asarPath,
+                    nodePath: process.execPath,
+                    silentLaunchPath: path.join(__dirname, 'silent-launch.mjs'),
+                    withLogonTask: opts.withLogonTask
+                });
+            } else if (opts.subCmd === 'disable') {
+                result = disableAutoPatchSetup({ asarPath: opts.asarPath || '' });
+            } else if (opts.subCmd === 'status') {
+                const reg = readModsRegistry();
+                result = {
+                    registryPath: getRegistryPath(),
+                    logPath: getLogPath(),
+                    shortcutsEnabled: reg.shortcutsEnabled,
+                    shortcutPaths: reg.shortcutPaths,
+                    logonTaskInstalled: isLogonTaskInstalled(),
+                    registeredMods: Object.keys(reg.mods),
+                    locksCount: Object.keys(readVersionLocks().entries).length,
+                    registry: reg
+                };
+            } else {
+                throw new PatchError('INVALID_COMMAND', `Unknown autopatch action: ${opts.subCmd}`, {
+                    causeText: 'Unsupported autopatch subcommand.',
+                    fix: 'Use one of: `autopatch status` | `autopatch register` | `autopatch enable [--with-logon-task]` | `autopatch disable`'
+                });
+            }
         } else {
             throw new PatchError('INVALID_COMMAND', `Unknown command: ${opts.cmd}`, {
                 causeText: 'Unsupported CLI subcommand.',
-                fix: 'Use one of: `status` | `doctor` | `patch [--if-needed]` | `restore [--strict-backup]`'
+                fix: 'Use one of: `status` | `doctor` | `patch [--if-needed]` | `restore [--strict-backup]` | `autopatch <status|enable|disable>`'
             });
         }
 

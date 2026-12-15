@@ -17,6 +17,7 @@
         '[data-testid="chat-message"] > *',
         '.markdown-body > *',
         '.leading-relaxed > *',
+        ':is(.prose, [data-testid="chat-message"], .markdown-body, .leading-relaxed) :is(p, li, blockquote, h1, h2, h3, h4, h5, h6, dt, dd, td, th, summary, figcaption)',
         '[data-testid="user-input-step"]',
         '[data-testid="user-input-step"] > *',
         '[data-testid="conversation-view"] p',
@@ -33,7 +34,19 @@
     const STRIP_NEUTRAL_RE = /[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g;
     const RTL_CHAR_RE = /[\u0591-\u06ff\u0750-\u077f\u08a0-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]/;
     const STRONG_CHAR_RE = /[A-Za-z\u0591-\u06ff\u0750-\u077f\u08a0-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]/;
-    const LEADING_URLS_OR_PATHS_RE = /^(?:(?:https?:\/\/\S+|(?:[A-Za-z]:\\|\/)[^\s\u0600-\u06ff]+|[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+)\s*)+/;
+    const LEADING_NON_STRONG_PREFIX_RE = /^[^A-Za-z\u0591-\u06ff\u0750-\u077f\u08a0-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]+/;
+    const LEADING_URL_OR_PATH_TOKEN_RE = /^(?:https?:\/\/\S+|(?:[A-Za-z]:\\|\/)[^\s\u0600-\u06ff]+|[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+)/;
+
+    function stripLeadingNeutralAndPaths(str) {
+        let s = (str || '').replace(STRIP_NEUTRAL_RE, '').trim();
+        while (s.length > 0) {
+            const before = s;
+            s = s.replace(LEADING_NON_STRONG_PREFIX_RE, '').trim();
+            s = s.replace(LEADING_URL_OR_PATH_TOKEN_RE, '').trim();
+            if (s === before) break;
+        }
+        return s;
+    }
 
     function applyManagedDir(el, nextDir) {
         if (!el || el.nodeType !== 1) return;
@@ -65,11 +78,7 @@
             if (node.nodeType === 3) {
                 if (node.nodeValue) {
                     collected += node.nodeValue + ' ';
-                    const candidate = collected
-                        .replace(STRIP_NEUTRAL_RE, '')
-                        .trim()
-                        .replace(LEADING_URLS_OR_PATHS_RE, '')
-                        .trim();
+                    const candidate = stripLeadingNeutralAndPaths(collected);
                     if (STRONG_CHAR_RE.test(candidate)) {
                         foundStrongNatural = true;
                     }
@@ -94,11 +103,7 @@
             collected = el.textContent || '';
         }
 
-        const clean = collected
-            .replace(STRIP_NEUTRAL_RE, '')
-            .trim()
-            .replace(LEADING_URLS_OR_PATHS_RE, '')
-            .trim();
+        const clean = stripLeadingNeutralAndPaths(collected);
         if (clean.length > 0) return clean;
         return (el.textContent || '').replace(STRIP_NEUTRAL_RE, '').trim();
     }
@@ -110,7 +115,8 @@
         return RTL_CHAR_RE.test(firstStrong[0]) ? 'rtl' : 'ltr';
     }
 
-    function detectInputDirection(rawText) {
+    function detectInputDirection(rawText, forceRtl) {
+        if (forceRtl) return 'rtl';
         const clean = (rawText || '').replace(STRIP_NEUTRAL_RE, '').trim();
         if (!clean) return null;
         const firstStrong = clean.match(STRONG_CHAR_RE);
@@ -120,13 +126,23 @@
 
     function updateElement(el, forceRtl) {
         if (!el || el.nodeType !== 1) return;
-        if (el.tagName === 'PRE' || el.tagName === 'CODE' || el.closest('.monaco-editor') || el.closest('.terminal')) {
+        if (isSkippedSubtree(el) || (typeof el.closest === 'function' && el.closest(CODE_SKIP_SELECTOR))) {
             return;
         }
-        if (el.closest(UI_CONTAINER_SELECTOR)) return;
+        if (typeof el.closest === 'function' && el.closest(UI_CONTAINER_SELECTOR)) return;
 
         const naturalText = extractNaturalText(el);
         applyManagedDir(el, detectDirection(naturalText, forceRtl));
+    }
+
+    function updateInputElement(el, forceRtl) {
+        if (!el || el.nodeType !== 1) return;
+        if (isSkippedSubtree(el) || (typeof el.closest === 'function' && el.closest(CODE_SKIP_SELECTOR))) {
+            return;
+        }
+        if (typeof el.closest === 'function' && el.closest(UI_CONTAINER_SELECTOR)) return;
+        const raw = el.tagName === 'TEXTAREA' ? el.value : el.textContent;
+        applyManagedDir(el, detectInputDirection(raw, forceRtl));
     }
 
     function updateAll(forceRtl, rootNode) {
@@ -134,10 +150,16 @@
 
         const inputs = scope.querySelectorAll(INPUT_SELECTOR);
         for (let i = 0; i < inputs.length; i++) {
-            const el = inputs[i];
-            if (el.closest(UI_CONTAINER_SELECTOR)) continue;
-            const raw = el.tagName === 'TEXTAREA' ? el.value : el.textContent;
-            applyManagedDir(el, detectInputDirection(raw));
+            updateInputElement(inputs[i], forceRtl);
+        }
+
+        if (scope !== document) {
+            if (typeof scope.matches === 'function' && scope.matches(INPUT_SELECTOR)) {
+                updateInputElement(scope, forceRtl);
+            } else if (typeof scope.closest === 'function') {
+                const parentInput = scope.closest(INPUT_SELECTOR);
+                if (parentInput) updateInputElement(parentInput, forceRtl);
+            }
         }
 
         const blocks = scope.querySelectorAll(PROSE_SELECTOR);
@@ -145,8 +167,13 @@
             updateElement(blocks[i], forceRtl);
         }
 
-        if (scope !== document && scope.matches && scope.matches(PROSE_SELECTOR)) {
-            updateElement(scope, forceRtl);
+        if (scope !== document) {
+            if (typeof scope.matches === 'function' && scope.matches(PROSE_SELECTOR)) {
+                updateElement(scope, forceRtl);
+            } else if (typeof scope.closest === 'function') {
+                const parentProse = scope.closest(PROSE_SELECTOR);
+                if (parentProse) updateElement(parentProse, forceRtl);
+            }
         }
     }
 
@@ -174,10 +201,16 @@
         let pendingTimer = null;
         let rafPending = false;
         let fullSweepNeeded = false;
+        let stopped = false;
         const dirtyRoots = new Set();
 
         const flush = () => {
             pendingTimer = null;
+            if (stopped) {
+                dirtyRoots.clear();
+                fullSweepNeeded = false;
+                return;
+            }
             const state = getState();
             if (!state.enabled) {
                 dirtyRoots.clear();
@@ -199,21 +232,38 @@
             }
         };
 
+        const resolveDirtyTarget = (node) => {
+            const el = node && node.nodeType === 1 ? node : (node && node.parentElement ? node.parentElement : null);
+            if (!el) return null;
+            if (typeof el.matches === 'function' && (el.matches(PROSE_SELECTOR) || el.matches(INPUT_SELECTOR))) {
+                return el;
+            }
+            if (typeof el.closest === 'function') {
+                const proseAncestor = el.closest(PROSE_SELECTOR);
+                if (proseAncestor) return proseAncestor;
+                const inputAncestor = el.closest(INPUT_SELECTOR);
+                if (inputAncestor) return inputAncestor;
+            }
+            return el;
+        };
+
         const schedule = (targetNode, forceFull = false) => {
             if (forceFull) {
                 fullSweepNeeded = true;
-            } else if (targetNode && targetNode.nodeType === 1) {
-                dirtyRoots.add(targetNode);
-            } else if (targetNode && targetNode.parentElement) {
-                dirtyRoots.add(targetNode.parentElement);
             } else {
-                fullSweepNeeded = true;
+                const resolved = resolveDirtyTarget(targetNode);
+                if (resolved) {
+                    dirtyRoots.add(resolved);
+                } else {
+                    fullSweepNeeded = true;
+                }
             }
 
-            if (pendingTimer !== null || rafPending) return;
+            if (stopped || pendingTimer !== null || rafPending) return;
             rafPending = true;
             requestAnimationFrame(() => {
                 rafPending = false;
+                if (stopped) return;
                 pendingTimer = setTimeout(flush, 120);
             });
         };
@@ -250,19 +300,31 @@
 
         observer.observe(document.body, { childList: true, subtree: true, characterData: true });
         return () => {
+            stopped = true;
+            if (pendingTimer !== null) {
+                clearTimeout(pendingTimer);
+                pendingTimer = null;
+            }
+            rafPending = false;
+            dirtyRoots.clear();
+            fullSweepNeeded = false;
             observer.disconnect();
             document.body.removeEventListener('input', onInputOrFocus, { capture: true });
             document.body.removeEventListener('focusin', onInputOrFocus, { capture: true });
         };
     }
 
-    function bindShortcut(callback) {
+    function bindShortcut(callback, options) {
+        const requireShift = Boolean(options && options.shiftKey);
+        const shouldHandle = options && typeof options.shouldHandle === 'function' ? options.shouldHandle : null;
         document.addEventListener('keydown', (e) => {
-            if (e.altKey && !e.metaKey && !e.ctrlKey && e.code === 'KeyR') {
-                e.preventDefault();
-                callback();
+            if (e.altKey && !e.metaKey && !e.ctrlKey && Boolean(e.shiftKey) === requireShift && e.code === 'KeyR') {
+                if (shouldHandle && !shouldHandle(e)) return;
+                if (callback(e) !== false) {
+                    e.preventDefault();
+                }
             }
-        });
+        }, true);
     }
 
     window.__agPersianBidi = {

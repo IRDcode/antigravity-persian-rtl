@@ -24,7 +24,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          foreach ($file in @('launch-antigravity.ps1', 'launch-all-mods.ps1')) {
+          foreach ($file in @('launch-all-antigravity-mods.ps1')) {
             $errors = $null
             $null = [System.Management.Automation.Language.Parser]::ParseFile($file, [ref]$null, [ref]$errors)
             if ($errors.Count -gt 0) {
