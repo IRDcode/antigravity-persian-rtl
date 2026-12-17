@@ -23,7 +23,7 @@ const __dirname = path.dirname(__filename);
 
 export const MOD_NAME = 'antigravity-rtl';
 export const MOD_ORDER = 10;
-export const DEFAULT_VERSION = '1.4.0';
+export const DEFAULT_VERSION = '1.5.0';
 
 function readSelfPackageVersion() {
     try {
@@ -48,7 +48,7 @@ function getSelfModInfo() {
     };
 }
 
-export const PATCH_MARKER = '/* ANTIGRAVITY PERSIAN RTL v1.4 */';
+export const PATCH_MARKER = '/* ANTIGRAVITY PERSIAN RTL v1.5 */';
 export const PATCH_END = '/* END ANTIGRAVITY PERSIAN RTL */';
 export const ANCHOR = 'void loadHubWindowUrl(win, url, { skipBootstrapMint });';
 export const LEGACY_ANCHOR = 'void win.loadURL(url);';

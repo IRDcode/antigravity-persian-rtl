@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import * as asar from '@electron/asar';
 import {
@@ -24,9 +24,190 @@ import {
 
 const DEFAULT_MAX_INSTALLER_QUERY_FAILURES = 3;
 const DEFAULT_MAX_ASAR_READ_FAILURES = 5;
+const DEFAULT_TOAST_TIMEOUT_MS = 3500;
 const UPDATER_DIR_RE = /[\\/]antigravity-updater[\\/]/i;
 const UPDATER_INSTALLER_NAME_RE = /^(?:installer|antigravity(?:[^\\/]*setup[^\\/]*|[^\\/]*-(?:x64|arm64|ia32)))\.exe$/i;
 const SHELL_HOST_NAME_RE = /^(?:powershell|pwsh|cmd|node|wscript|cscript|conhost)\.exe$/i;
+
+export const UPDATE_TOAST_TITLE = 'Antigravity is updating';
+export const UPDATE_TOAST_BODY = 'Re-applying your mods. Antigravity will reopen automatically.';
+
+export function escapeToastXmlText(value) {
+    return String(value ?? '')
+        .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&apos;');
+}
+
+export function buildUpdateToastXml({
+    title = UPDATE_TOAST_TITLE,
+    body = UPDATE_TOAST_BODY
+} = {}) {
+    return `<toast><visual><binding template="ToastGeneric"><text>${escapeToastXmlText(title)}</text><text>${escapeToastXmlText(body)}</text></binding></visual><audio silent="true"/></toast>`;
+}
+
+export function buildToastPowerShellScript({
+    title = UPDATE_TOAST_TITLE,
+    body = UPDATE_TOAST_BODY
+} = {}) {
+    const xmlLiteral = buildUpdateToastXml({ title, body }).replace(/'/g, "''");
+    return [
+        "$ErrorActionPreference = 'Stop'",
+        "$ProgressPreference = 'SilentlyContinue'",
+        "$hostRe = '(?i)(?:powershell|pwsh|cmd|wscript|cscript|node|conhost|terminal)'",
+        "$candidates = New-Object System.Collections.Generic.List[string]",
+        "function Add-AgCandidate([string]$id) {",
+        "  if ([string]::IsNullOrWhiteSpace($id)) { return }",
+        "  $clean = $id.Trim()",
+        "  if ($clean -match $hostRe) { return }",
+        "  if (-not $candidates.Contains($clean)) { $candidates.Add($clean) }",
+        "}",
+        "try {",
+        "  $apps = @(Get-StartApps -ErrorAction Stop | Where-Object {",
+        "    ($_.Name -ieq 'Antigravity') -or ($_.AppID -ieq 'electron.app.Antigravity') -or ($_.AppID -like '*Antigravity*')",
+        "  })",
+        "  foreach ($a in $apps) { Add-AgCandidate ([string]$a.AppID) }",
+        "} catch {}",
+        "foreach ($regPath in @('HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Notifications\\Settings', 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\PushNotifications\\Backup')) {",
+        "  try {",
+        "    if (Test-Path $regPath) {",
+        "      Get-ChildItem $regPath -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -like '*Antigravity*' } | ForEach-Object { Add-AgCandidate ([string]$_.PSChildName) }",
+        "    }",
+        "  } catch {}",
+        "}",
+        "foreach ($aumidRoot in @('HKCU:\\Software\\Classes\\AppUserModelId', 'HKLM:\\Software\\Classes\\AppUserModelId')) {",
+        "  try {",
+        "    if (Test-Path $aumidRoot) {",
+        "      Get-ChildItem $aumidRoot -ErrorAction SilentlyContinue | Where-Object {",
+        "        $p = Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue",
+        "        ($_.PSChildName -like '*Antigravity*') -or ($p -and $p.DisplayName -ieq 'Antigravity')",
+        "      } | ForEach-Object { Add-AgCandidate ([string]$_.PSChildName) }",
+        "    }",
+        "  } catch {}",
+        "}",
+        "if ($candidates.Count -eq 0) {",
+        "  [pscustomobject]@{ ok = $false; skipped = $true; aumid = ''; reason = 'no_antigravity_aumid' } | ConvertTo-Json -Compress",
+        "  exit 0",
+        "}",
+        "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null",
+        "[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null",
+        `$toastXml = '${xmlLiteral}'`,
+        "$lastReason = ''",
+        "$lastError = ''",
+        "$lastAumid = ''",
+        "foreach ($aumid in $candidates) {",
+        "  $lastAumid = $aumid",
+        "  try {",
+        "    $notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($aumid)",
+        "    if ($notifier.Setting -ne [Windows.UI.Notifications.NotificationSetting]::Enabled) {",
+        "      $lastReason = 'notifier_' + [string]$notifier.Setting",
+        "      continue",
+        "    }",
+        "    $doc = New-Object Windows.Data.Xml.Dom.XmlDocument",
+        "    $doc.LoadXml($toastXml)",
+        "    $toast = New-Object Windows.UI.Notifications.ToastNotification $doc",
+        "    $toast.Tag = 'ag-mods-repatch'",
+        "    $toast.Group = 'ag-mods-repatch'",
+        "    $notifier.Show($toast)",
+        "    [pscustomobject]@{ ok = $true; aumid = $aumid } | ConvertTo-Json -Compress",
+        "    exit 0",
+        "  } catch {",
+        "    $lastError = $_.Exception.Message",
+        "  }",
+        "}",
+        "if ($lastReason -and -not $lastError) {",
+        "  [pscustomobject]@{ ok = $false; skipped = $true; aumid = $lastAumid; reason = $lastReason } | ConvertTo-Json -Compress",
+        "} else {",
+        "  [pscustomobject]@{ ok = $false; aumid = $lastAumid; error = $(if ($lastError) { $lastError } elseif ($lastReason) { $lastReason } else { 'toast_failed' }) } | ConvertTo-Json -Compress",
+        "}"
+    ].join('\n');
+}
+
+export function sendUpdateToastWindows({
+    title = UPDATE_TOAST_TITLE,
+    body = UPDATE_TOAST_BODY,
+    timeoutMs = DEFAULT_TOAST_TIMEOUT_MS,
+    platform = process.platform,
+    spawnFn = spawn
+} = {}) {
+    if (platform !== 'win32') {
+        return Promise.resolve({ ok: false, skipped: true, reason: 'unsupported_platform', aumid: '' });
+    }
+    const boundedMs = Math.max(200, Number(timeoutMs) || DEFAULT_TOAST_TIMEOUT_MS);
+    const script = buildToastPowerShellScript({ title, body });
+    const encoded = Buffer.from(script, 'utf16le').toString('base64');
+
+    return new Promise((resolve) => {
+        let settled = false;
+        let stdout = '';
+        let stderr = '';
+        let child = null;
+
+        const finish = (result) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            resolve(result);
+        };
+
+        const timer = setTimeout(() => {
+            try { child?.stdout?.destroy(); } catch {}
+            try { child?.stderr?.destroy(); } catch {}
+            try { child?.unref?.(); } catch {}
+            finish({ ok: false, timedOut: true, reason: 'toast_timeout', aumid: '' });
+        }, boundedMs);
+
+        try {
+            child = spawnFn(
+                'powershell.exe',
+                ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-EncodedCommand', encoded],
+                { detached: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }
+            );
+        } catch (err) {
+            finish({ ok: false, error: err && err.message ? err.message : String(err), aumid: '' });
+            return;
+        }
+
+        if (!child) {
+            finish({ ok: false, error: 'spawn_returned_null', aumid: '' });
+            return;
+        }
+        if (child.stdout && typeof child.stdout.on === 'function') {
+            child.stdout.on('data', (chunk) => {
+                if (stdout.length < 16384) stdout += String(chunk);
+            });
+        }
+        if (child.stderr && typeof child.stderr.on === 'function') {
+            child.stderr.on('data', (chunk) => {
+                if (stderr.length < 16384) stderr += String(chunk);
+            });
+        }
+        if (typeof child.on === 'function') {
+            child.on('error', (err) => {
+                finish({ ok: false, error: err && err.message ? err.message : String(err), aumid: '' });
+            });
+            child.on('close', (code) => {
+                const lines = stdout.trim().split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+                for (let i = lines.length - 1; i >= 0; i--) {
+                    const candidate = lines[i].startsWith('{') ? lines[i] : (lines[i].match(/(\{.*\})\s*$/)?.[1] || '');
+                    if (!candidate) continue;
+                    try {
+                        const parsed = JSON.parse(candidate);
+                        if (parsed && typeof parsed === 'object') {
+                            finish(parsed);
+                            return;
+                        }
+                    } catch {}
+                }
+                const errMsg = stderr.trim() || `exit_code_${code ?? 'unknown'}`;
+                finish({ ok: false, error: errMsg || 'invalid_toast_output', aumid: '' });
+            });
+        }
+    });
+}
 
 function sleep(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
@@ -228,6 +409,8 @@ export async function runPostUpdateRepatch(options = {}) {
     const launchExe = options.launchExe || ((exe) => spawnDetachedExe(exe));
     const computeAsarHash = options.computeAsarHash || computeFileSha256;
     const readAsarVersion = options.readAsarVersion || readAsarPackageVersion;
+    const notifyToast = options.notifyToast || sendUpdateToastWindows;
+    const toastTimeoutMs = Number(options.toastTimeoutMs) > 0 ? Number(options.toastTimeoutMs) : DEFAULT_TOAST_TIMEOUT_MS;
     const maxInstallerQueryFailures = Math.max(1, Number(options.maxInstallerQueryFailures) || DEFAULT_MAX_INSTALLER_QUERY_FAILURES);
     const maxAsarReadFailures = Math.max(1, Number(options.maxAsarReadFailures) || DEFAULT_MAX_ASAR_READ_FAILURES);
     const pollInstallerStatus = () => {
@@ -286,7 +469,45 @@ export async function runPostUpdateRepatch(options = {}) {
         return { ok: true, outcome: 'skipped_active_lock' };
     }
 
+    let toastTriggered = false;
+    let toastPromise = null;
+    const flushToast = async () => {
+        if (!toastPromise) return;
+        const p = toastPromise;
+        toastPromise = null;
+        await p.catch(() => {});
+    };
+
     try {
+        if (reason === 'before-quit-for-update' && !options.skipToast && !toastTriggered) {
+            toastTriggered = true;
+            toastPromise = Promise.resolve()
+                .then(() => notifyToast({
+                    title: UPDATE_TOAST_TITLE,
+                    body: UPDATE_TOAST_BODY,
+                    timeoutMs: toastTimeoutMs,
+                    platform: options.platform
+                }))
+                .then((res) => {
+                    const out = res && typeof res === 'object' ? res : { ok: Boolean(res) };
+                    if (out.ok) {
+                        appendAutoPatchLog('UPDATE_TOAST_OK', { aumid: out.aumid || '' }, { homeDir });
+                    } else if (out.timedOut) {
+                        appendAutoPatchLog('UPDATE_TOAST_TIMEOUT', { timeoutMs: toastTimeoutMs }, { homeDir });
+                    } else if (out.skipped) {
+                        appendAutoPatchLog('UPDATE_TOAST_SKIPPED', { reason: out.reason || 'skipped', aumid: out.aumid || '' }, { homeDir });
+                    } else {
+                        appendAutoPatchLog('UPDATE_TOAST_ERROR', { error: out.error || 'toast_failed', aumid: out.aumid || '' }, { homeDir });
+                    }
+                    return out;
+                })
+                .catch((err) => {
+                    const msg = err && err.message ? err.message : String(err);
+                    appendAutoPatchLog('UPDATE_TOAST_ERROR', { error: msg }, { homeDir });
+                    return { ok: false, error: msg };
+                });
+        }
+
         // 1. Wait for current Antigravity parent PID to exit
         if (parentPid > 0) {
             appendAutoPatchLog('WAIT_PARENT', { parentPid }, { homeDir });
@@ -535,6 +756,7 @@ export async function runPostUpdateRepatch(options = {}) {
             appendAutoPatchLog('RELAUNCHED', { exePath, lockKey, closedNewInstance }, { homeDir });
         }
 
+        await flushToast();
         appendAutoPatchLog('DONE', { lockKey, anySucceeded, relaunched, shortcutRepaired: Boolean(shortcutRepair.repaired) }, { homeDir });
         return {
             ok: anySucceeded,
@@ -550,6 +772,7 @@ export async function runPostUpdateRepatch(options = {}) {
         appendAutoPatchLog('ERROR_UNEXPECTED', { error: err && err.message ? err.message : String(err) }, { homeDir });
         return { ok: false, outcome: 'error', error: err && err.message ? err.message : String(err) };
     } finally {
+        await flushToast();
         releaseActiveLock({ homeDir });
     }
 }

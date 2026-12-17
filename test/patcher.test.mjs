@@ -27,10 +27,16 @@ import {
 import { computeAsarStamp, getLogPath, readModsRegistry, writeModsRegistry } from '../src/autopatch.mjs';
 import { runSilentLaunch } from '../src/silent-launch.mjs';
 import {
+    UPDATE_TOAST_BODY,
+    UPDATE_TOAST_TITLE,
+    buildToastPowerShellScript,
+    buildUpdateToastXml,
+    escapeToastXmlText,
     isUpdaterInstallerProcess,
     isUpdaterInstallerRunningWindows,
     probeUpdaterInstallerWindows,
-    runPostUpdateRepatch
+    runPostUpdateRepatch,
+    sendUpdateToastWindows
 } from '../src/post-update-repatch.mjs';
 
 const tmpDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'ag-persian-rtl-'));
@@ -526,7 +532,7 @@ test('auto-upgrade: legacy v1.0 HARDENED, v1.1, and v1.2 clean-room blocks upgra
         assert.equal(res.restored, true);
         assert.equal(getPatchStatus(asarPath).state, 'unpatched');
 
-        for (const [label, oldMarker] of [['v11', 'ANTIGRAVITY PERSIAN RTL v1.1'], ['v12', 'ANTIGRAVITY PERSIAN RTL v1.2'], ['v13', 'ANTIGRAVITY PERSIAN RTL v1.3']]) {
+        for (const [label, oldMarker] of [['v11', 'ANTIGRAVITY PERSIAN RTL v1.1'], ['v12', 'ANTIGRAVITY PERSIAN RTL v1.2'], ['v13', 'ANTIGRAVITY PERSIAN RTL v1.3'], ['v14', 'ANTIGRAVITY PERSIAN RTL v1.4']]) {
             const oldPayload = [
                 'module.exports = (win, url) => {',
                 `    /* ${oldMarker} */`,
@@ -2099,7 +2105,7 @@ test('B13 regression: console-message parser handles details-only, details+extra
     }
 });
 
-test('B14 & B15 regression: pre-write snapshot rollback preserves sibling Context Monitor on write failure, unified version 1.4.0, and cleaned launchers', async () => {
+test('B14 & B15 regression: pre-write snapshot rollback preserves sibling Context Monitor on write failure, unified version 1.5.0, and cleaned launchers', async () => {
     const root = tmpDir();
     const fakeHome = path.join(root, 'home');
     fs.mkdirSync(fakeHome, { recursive: true });
@@ -2108,13 +2114,13 @@ test('B14 & B15 regression: pre-write snapshot rollback preserves sibling Contex
         // 1. Unified RTL version consistency (package.json, DEFAULT_VERSION, PACKAGE_VERSION, PATCH_MARKER, registry)
         const repoRoot = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
         const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
-        assert.equal(pkg.version, '1.4.0');
-        assert.equal(DEFAULT_VERSION, '1.4.0');
-        assert.equal(PACKAGE_VERSION, '1.4.0');
-        assert.equal(PATCH_MARKER, '/* ANTIGRAVITY PERSIAN RTL v1.4 */');
+        assert.equal(pkg.version, '1.5.0');
+        assert.equal(DEFAULT_VERSION, '1.5.0');
+        assert.equal(PACKAGE_VERSION, '1.5.0');
+        assert.equal(PATCH_MARKER, '/* ANTIGRAVITY PERSIAN RTL v1.5 */');
 
         // 2. Write fails midway with Context Monitor sibling present -> rollback from pre-write snapshot MUST preserve Context Monitor (NOT overwrite with clean .bak)
-        const ctxSibling = '/* ANTIGRAVITY CONTEXT MONITOR v2.0 */\n(() => {})(win);\n/* END ANTIGRAVITY CONTEXT MONITOR */\n';
+        const ctxSibling = '/* ANTIGRAVITY CONTEXT MONITOR v2.1 */\n(() => {})(win);\n/* END ANTIGRAVITY CONTEXT MONITOR */\n';
         const withCtx = `module.exports = (win, url) => {\n${ctxSibling}void loadHubWindowUrl(win, url, { skipBootstrapMint });\n};\n`;
         const asarPath = await createSampleAsar(root, withCtx, '2.40.0');
 
@@ -2167,11 +2173,11 @@ test('B14 & B15 regression: pre-write snapshot rollback preserves sibling Contex
         assert.ok(caught2.fix.includes('CRITICAL:'));
         assert.ok(caught2.fix.includes('.prewrite-'));
 
-        // 4. Successful patch records unified 1.4.0 version in registry
+        // 4. Successful patch records unified 1.5.0 version in registry
         const okAsar = await createSampleAsar(path.join(root, 'ok'), withCtx, '2.40.0');
         patchAsar(okAsar, { homeDir: fakeHome, forceRegistry: true });
         const reg = readModsRegistry({ homeDir: fakeHome });
-        assert.equal(reg.mods['antigravity-rtl'].version, '1.4.0');
+        assert.equal(reg.mods['antigravity-rtl'].version, '1.5.0');
 
         // 5. Verify settled 6-file public launcher inventory (no old single-mod names, no parent-folder delegation)
         const settledLaunchers = [
@@ -2832,6 +2838,190 @@ test('Auto-patch hook regression: stale equal-version pending does not spawn on 
         process.env.HOME = prevHome;
         process.env.USERPROFILE = prevProfile;
         process.env.LOCALAPPDATA = prevLocal;
+        fs.rmSync(root, { recursive: true, force: true });
+    }
+});
+
+test('Auto-patch toast regression: fires once for before-quit-for-update, skips manual/stale-pending paths, escapes XML safely, and completes cycle on notification failure', async () => {
+    const root = tmpDir();
+    try {
+        // 1. Exact settled text, XML escaping, and silent audio
+        assert.equal(UPDATE_TOAST_TITLE, 'Antigravity is updating');
+        assert.equal(UPDATE_TOAST_BODY, 'Re-applying your mods. Antigravity will reopen automatically.');
+        const escaped = escapeToastXmlText('A & B <tag> "q" \'s\'\u0007');
+        assert.equal(escaped, 'A &amp; B &lt;tag&gt; &quot;q&quot; &apos;s&apos;');
+        const xml = buildUpdateToastXml({ title: 'T & <1>', body: 'B > "2" \'3\'' });
+        assert.ok(xml.includes('<text>T &amp; &lt;1&gt;</text>'));
+        assert.ok(xml.includes('<text>B &gt; &quot;2&quot; &apos;3&apos;</text>'));
+        assert.ok(xml.includes('<audio silent="true"/>'));
+
+        const psScript = buildToastPowerShellScript();
+        assert.ok(psScript.includes('Get-StartApps'));
+        assert.ok(psScript.includes('electron.app.Antigravity'));
+        assert.ok(psScript.includes('powershell|pwsh|cmd|wscript|cscript|node|conhost|terminal'));
+        assert.ok(psScript.includes('no_antigravity_aumid'));
+
+        // 2. Non-Windows skip and Windows bounded timeout safety on sendUpdateToastWindows
+        const nonWin = await sendUpdateToastWindows({ platform: 'linux', spawnFn: () => { throw new Error('must not spawn'); } });
+        assert.equal(nonWin.ok, false);
+        assert.equal(nonWin.skipped, true);
+        assert.equal(nonWin.reason, 'unsupported_platform');
+
+        let unrefCalled = false;
+        let stdoutDestroyed = false;
+        let stderrDestroyed = false;
+        let capturedSpawnOpts = null;
+        const tHang0 = Date.now();
+        const timedOut = await sendUpdateToastWindows({
+            platform: 'win32',
+            timeoutMs: 200,
+            spawnFn: (_cmd, _args, opts) => {
+                capturedSpawnOpts = opts;
+                return {
+                    stdout: { on() {}, destroy() { stdoutDestroyed = true; } },
+                    stderr: { on() {}, destroy() { stderrDestroyed = true; } },
+                    on() {},
+                    unref() { unrefCalled = true; }
+                };
+            }
+        });
+        assert.equal(capturedSpawnOpts.detached, false);
+        assert.equal(capturedSpawnOpts.windowsHide, true);
+        assert.equal(timedOut.ok, false);
+        assert.equal(timedOut.timedOut, true);
+        assert.equal(unrefCalled, true);
+        assert.equal(stdoutDestroyed, true);
+        assert.equal(stderrDestroyed, true);
+        assert.ok((Date.now() - tHang0) < 2000, 'Toast timeout must remain bounded');
+
+        // 3. Fires ONCE for before-quit-for-update
+        const baseUtils = 'function loadHubWindowUrl() {}\nmodule.exports = (win, url, hubContents) => {\n    void loadHubWindowUrl(win, url, { skipBootstrapMint: false });\n    return win;\n};\n';
+        const home1 = path.join(root, 'h1');
+        const install1 = path.join(root, 'app1');
+        const resources1 = path.join(install1, 'resources');
+        fs.mkdirSync(home1, { recursive: true });
+        fs.mkdirSync(resources1, { recursive: true });
+        const fakeExe1 = path.join(install1, 'Antigravity.exe');
+        fs.writeFileSync(fakeExe1, 'fake');
+        const asar1 = await createSampleAsar(resources1, baseUtils, '2.40.0');
+        patchAsar(asar1, { ifNeeded: true, homeDir: home1, forceRegistry: true });
+        const prevHash1 = sha256File(asar1);
+        const stagedV241 = await createSampleAsar(path.join(root, 'stage1'), baseUtils + '// 2.41.0\n', '2.41.0');
+
+        const toastEvents1 = [];
+        const relaunched1 = [];
+        let ticks1 = 0;
+        const res1 = await runPostUpdateRepatch({
+            homeDir: home1,
+            parentPid: 111,
+            asarPath: asar1,
+            prevHash: prevHash1,
+            prevVersion: '2.40.0',
+            exePath: fakeExe1,
+            reason: 'before-quit-for-update',
+            timeoutMs: 10000,
+            pollIntervalMs: 25,
+            settleMs: 10,
+            isParentAlive: () => {
+                ticks1 += 1;
+                if (ticks1 === 2) fs.copyFileSync(stagedV241, asar1);
+                return ticks1 < 2;
+            },
+            isInstallerRunning: () => false,
+            isExeRunning: () => false,
+            launchExe: (exe) => relaunched1.push(exe),
+            runPatchMod: (_mod, target) => JSON.stringify(patchAsar(target, { ifNeeded: true, homeDir: home1, forceRegistry: true })),
+            notifyToast: (payload) => {
+                toastEvents1.push(payload);
+                return { ok: true, aumid: 'electron.app.Antigravity' };
+            }
+        });
+        assert.equal(res1.ok, true);
+        assert.equal(res1.outcome, 'patched');
+        assert.equal(toastEvents1.length, 1);
+        assert.equal(toastEvents1[0].title, UPDATE_TOAST_TITLE);
+        assert.equal(toastEvents1[0].body, UPDATE_TOAST_BODY);
+        assert.equal(relaunched1.length, 1);
+        const log1 = fs.readFileSync(getLogPath(home1), 'utf8');
+        assert.ok(log1.includes('"event":"UPDATE_TOAST_OK"'));
+        assert.ok(log1.includes('"event":"DONE"'));
+
+        // 4. Never fires for manual, will-quit-pending, or stale-pending / non-update paths
+        for (const nonUpdateReason of ['manual', 'will-quit-pending', 'unknown']) {
+            const homeSkip = path.join(root, `h_${nonUpdateReason}`);
+            const asarSkip = path.join(root, `asar_${nonUpdateReason}.asar`);
+            fs.mkdirSync(homeSkip, { recursive: true });
+            fs.writeFileSync(asarSkip, 'updated');
+            const skipCalls = [];
+            await runPostUpdateRepatch({
+                homeDir: homeSkip,
+                asarPath: asarSkip,
+                prevHash: '0'.repeat(64),
+                prevVersion: '2.40.0',
+                reason: nonUpdateReason,
+                timeoutMs: 5000,
+                pollIntervalMs: 20,
+                settleMs: 10,
+                skipRelaunch: true,
+                isInstallerRunning: () => false,
+                isExeRunning: () => false,
+                notifyToast: (p) => { skipCalls.push(p); return { ok: true }; }
+            });
+            assert.equal(skipCalls.length, 0, `Toast must NOT fire for reason=${nonUpdateReason}`);
+            const skipLog = fs.readFileSync(getLogPath(homeSkip), 'utf8');
+            assert.equal(skipLog.includes('UPDATE_TOAST_'), false);
+        }
+
+        // 5. Notification failure (sync throw or async reject) NEVER blocks or fails the repatch cycle
+        for (const mode of ['sync_throw', 'async_reject']) {
+            const homeErr = path.join(root, `h_${mode}`);
+            const installErr = path.join(root, `app_${mode}`);
+            const resourcesErr = path.join(installErr, 'resources');
+            fs.mkdirSync(homeErr, { recursive: true });
+            fs.mkdirSync(resourcesErr, { recursive: true });
+            const fakeExeErr = path.join(installErr, 'Antigravity.exe');
+            fs.writeFileSync(fakeExeErr, 'fake');
+            const asarErr = await createSampleAsar(resourcesErr, baseUtils, '2.40.0');
+            patchAsar(asarErr, { ifNeeded: true, homeDir: homeErr, forceRegistry: true });
+            const prevHashErr = sha256File(asarErr);
+            const stagedErr = await createSampleAsar(path.join(root, `stage_${mode}`), baseUtils + `// ${mode}\n`, '2.41.0');
+
+            let ticksErr = 0;
+            const relaunchedErr = [];
+            const resErr = await runPostUpdateRepatch({
+                homeDir: homeErr,
+                parentPid: 222,
+                asarPath: asarErr,
+                prevHash: prevHashErr,
+                prevVersion: '2.40.0',
+                exePath: fakeExeErr,
+                reason: 'before-quit-for-update',
+                timeoutMs: 10000,
+                pollIntervalMs: 25,
+                settleMs: 10,
+                isParentAlive: () => {
+                    ticksErr += 1;
+                    if (ticksErr === 2) fs.copyFileSync(stagedErr, asarErr);
+                    return ticksErr < 2;
+                },
+                isInstallerRunning: () => false,
+                isExeRunning: () => false,
+                launchExe: (exe) => relaunchedErr.push(exe),
+                runPatchMod: (_mod, target) => JSON.stringify(patchAsar(target, { ifNeeded: true, homeDir: homeErr, forceRegistry: true })),
+                notifyToast: () => {
+                    if (mode === 'sync_throw') throw new Error('Simulated sync toast crash');
+                    return Promise.reject(new Error('Simulated async toast rejection'));
+                }
+            });
+            assert.equal(resErr.ok, true, `Cycle must succeed even on ${mode}`);
+            assert.equal(resErr.outcome, 'patched');
+            assert.equal(relaunchedErr.length, 1);
+            assert.equal(getPatchStatus(asarErr).state, 'patched');
+            const errLog = fs.readFileSync(getLogPath(homeErr), 'utf8');
+            assert.ok(errLog.includes('"event":"UPDATE_TOAST_ERROR"'));
+            assert.ok(errLog.includes('"event":"DONE"'));
+        }
+    } finally {
         fs.rmSync(root, { recursive: true, force: true });
     }
 });

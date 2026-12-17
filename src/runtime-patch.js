@@ -1,4 +1,4 @@
-/* ANTIGRAVITY PERSIAN RTL v1.4 */
+/* ANTIGRAVITY PERSIAN RTL v1.5 */
 ((win) => {
     const fs = require('fs');
     const os = require('os');
