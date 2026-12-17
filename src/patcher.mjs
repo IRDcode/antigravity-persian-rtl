@@ -23,7 +23,7 @@ const __dirname = path.dirname(__filename);
 
 export const MOD_NAME = 'antigravity-rtl';
 export const MOD_ORDER = 10;
-export const DEFAULT_VERSION = '1.5.0';
+export const DEFAULT_VERSION = '1.5.1';
 
 function readSelfPackageVersion() {
     try {

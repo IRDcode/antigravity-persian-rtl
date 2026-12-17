@@ -27,7 +27,7 @@
         "name": "Antigravity Persian RTL",
         "operatingSystem": "Windows 10, Windows 11, macOS, Linux",
         "applicationCategory": "DeveloperApplication",
-        "softwareVersion": "1.5.0",
+        "softwareVersion": "1.5.1",
         "license": "https://github.com/IRDcode/antigravity-persian-rtl/blob/main/LICENSE",
         "codeRepository": "https://github.com/IRDcode/antigravity-persian-rtl",
         "url": "https://irdcode.github.io/antigravity-persian-rtl/",
@@ -46,7 +46,7 @@
             "name": "Does the RTL patch survive when Google Antigravity Desktop updates?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "Official Antigravity updates replace resources/app.asar. When patched, Antigravity Persian RTL registers locally and embeds an Electron update hook and background repatcher (post-update-repatch.mjs) that fires one silent native Windows toast under Antigravity's identity (Antigravity is updating) on before-quit-for-update cycles without blocking relaunch, and running Launch-All-Antigravity-Mods.bat also detects and re-applies stale or unpatched builds. Optional silent-shortcut and AtLogon fallback layers are off by default and can be toggled with Enable-AutoPatch.bat / Disable-AutoPatch.bat."
+              "text": "Official Antigravity updates replace resources/app.asar. When patched, Antigravity Persian RTL registers locally and embeds an Electron update hook and background repatcher (post-update-repatch.mjs) that fires one silent native Windows toast under Antigravity's identity (Antigravity is updating) when closing the fresh post-update instance after the installer finishes (or before patching if none appears) on before-quit-for-update cycles without delaying close or relaunch, and running Launch-All-Antigravity-Mods.bat also detects and re-applies stale or unpatched builds. Optional silent-shortcut and AtLogon fallback layers are off by default and can be toggled with Enable-AutoPatch.bat / Disable-AutoPatch.bat."
             }
           },
           {
@@ -70,7 +70,7 @@
             "name": "آیا با آپدیت نسخه رسمی آنتی‌گراویتی دسکتاپ، راست‌به‌چپ باقی می‌ماند؟",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "آپدیت‌های رسمی فایل app.asar را جایگزین می‌کنند؛ هنگام پچ، قلاب آپدیت Electron و repatcher پس‌زمینه برای بازاعمال خودکار تعبیه می‌شوند و در شروع چرخه واقعی before-quit-for-update یک نوتیفیکیشن بومی بی‌صدا با هویت Antigravity نمایش می‌دهند بدون آنکه بازگشت برنامه را مسدود کنند. اجرای Launch-All-Antigravity-Mods.bat هم نسخه جدید را شناسایی و دوباره پچ می‌کند. لایه‌های پشتیبان اختیاری میانبر بی‌صدا و تسک AtLogon به‌طور پیش‌فرض خاموش‌اند و فقط با Enable-AutoPatch.bat روشن می‌شوند."
+              "text": "آپدیت‌های رسمی فایل app.asar را جایگزین می‌کنند؛ هنگام پچ، قلاب آپدیت Electron و repatcher پس‌زمینه برای بازاعمال خودکار تعبیه می‌شوند و در چرخه واقعی before-quit-for-update هنگام بستن نمونه تازه پس از پایان نصب (یا پیش از پچ در صورت نبود آن) یک نوتیفیکیشن بومی بی‌صدا با هویت Antigravity نمایش می‌دهند بدون آنکه بستن یا بازگشت برنامه را به تاخیر بیندازند. اجرای Launch-All-Antigravity-Mods.bat هم نسخه جدید را شناسایی و دوباره پچ می‌کند. لایه‌های پشتیبان اختیاری میانبر بی‌صدا و تسک AtLogon به‌طور پیش‌فرض خاموش‌اند و فقط با Enable-AutoPatch.bat روشن می‌شوند."
             }
           }
         ]
@@ -290,7 +290,7 @@
     </nav>
 
     <header class="hero" id="english">
-      <div class="eyebrow">IRDCODE · GOOGLE ANTIGRAVITY DESKTOP RTL PATCHER · V1.5.0</div>
+      <div class="eyebrow">IRDCODE · GOOGLE ANTIGRAVITY DESKTOP RTL PATCHER · V1.5.1</div>
       <h1>Clean Persian &amp; Arabic RTL in Google Antigravity Desktop</h1>
       <p class="lead">
         Hardened bidirectional text isolation (<code>unicode-bidi: isolate</code>), bundled offline <strong>Vazirmatn Variable</strong> typography, zero network telemetry, and an auto-repatch Windows launcher that survives official Antigravity updates.
@@ -328,7 +328,7 @@
         </article>
         <article class="card">
           <h3>Standalone / Sibling Launchers &amp; Auto-Patch Hook</h3>
-          <p>6 standalone, sibling-aware launcher files (no parent-folder suite) plus an embedded Electron update hook &amp; background repatcher (<code>post-update-repatch.mjs</code>) with a silent native Windows update toast under Antigravity's identity. Optional silent-shortcut &amp; <code>AtLogon</code> fallback layers are off by default via <code>Enable-AutoPatch.bat</code>.</p>
+          <p>6 standalone, sibling-aware launcher files (no parent-folder suite) plus an embedded Electron update hook &amp; background repatcher (<code>post-update-repatch.mjs</code>) that fires a silent native Windows update toast under Antigravity's identity when closing the fresh post-update instance (or before patching if none appears). Optional silent-shortcut &amp; <code>AtLogon</code> fallback layers are off by default via <code>Enable-AutoPatch.bat</code>.</p>
         </article>
         <article class="card">
           <h3>Exact Backup &amp; Strip Fallback</h3>
@@ -349,7 +349,7 @@ npm run restore   # Revert cleanly to original app.asar</pre>
       <div class="grid-2">
         <article class="card">
           <h3>نصب، هم‌زیستی و قلاب Auto-Patch</h3>
-          <p>با ۶ فایل لانچر مستقل و خواهرآگاه کنار <code>antigravity-context-monitor</code> کار می‌کند؛ قلاب آپدیت و repatcher پس‌زمینه (با نوتیفیکیشن بومی بی‌صدا هنگام آپدیت) برای بازیابی پس از آپدیت تعبیه شده‌اند و لایه پشتیبان میانبر بی‌صدا و <code>AtLogon</code> به‌طور پیش‌فرض خاموش است.</p>
+          <p>با ۶ فایل لانچر مستقل و خواهرآگاه کنار <code>antigravity-context-monitor</code> کار می‌کند؛ قلاب آپدیت و repatcher پس‌زمینه (با نوتیفیکیشن بومی بی‌صدا هنگام بستن نمونه تازه آپدیت یا پیش از پچ) برای بازیابی پس از آپدیت تعبیه شده‌اند و لایه پشتیبان میانبر بی‌صدا و <code>AtLogon</code> به‌طور پیش‌فرض خاموش است.</p>
         </article>
         <article class="card">
           <h3>کاملاً آفلاین، دراور روشن/تیره و قابل بازگشت</h3>
@@ -362,7 +362,7 @@ npm run restore   # Revert cleanly to original app.asar</pre>
       <h2 id="faq-heading">Frequently Asked Questions / سوالات متداول</h2>
       <div class="faq-item">
         <h3>Does the RTL patch survive when Google Antigravity Desktop updates?</h3>
-        <p>Official Antigravity updates replace <code>resources/app.asar</code>. When patched, Antigravity Persian RTL embeds an Electron update hook and background repatcher (<code>post-update-repatch.mjs</code>) that fires one silent native Windows toast under Antigravity's identity (<code>Antigravity is updating</code>) on <code>before-quit-for-update</code> cycles without blocking relaunch, and <code>Launch-All-Antigravity-Mods.bat</code> also re-applies unpatched builds. Optional silent-shortcut and <code>AtLogon</code> fallback layers are off by default via <code>Enable-AutoPatch.bat</code> / <code>Disable-AutoPatch.bat</code>.</p>
+        <p>Official Antigravity updates replace <code>resources/app.asar</code>. When patched, Antigravity Persian RTL embeds an Electron update hook and background repatcher (<code>post-update-repatch.mjs</code>) that fires one silent native Windows toast under Antigravity's identity (<code>Antigravity is updating</code>) when closing the fresh post-update instance after the installer finishes (or before patching if none appears) on <code>before-quit-for-update</code> cycles without delaying close or relaunch, and <code>Launch-All-Antigravity-Mods.bat</code> also re-applies unpatched builds. Optional silent-shortcut and <code>AtLogon</code> fallback layers are off by default via <code>Enable-AutoPatch.bat</code> / <code>Disable-AutoPatch.bat</code>.</p>
       </div>
       <div class="faq-item">
         <h3>Does Antigravity Persian RTL make network calls or collect telemetry?</h3>
@@ -374,13 +374,13 @@ npm run restore   # Revert cleanly to original app.asar</pre>
       </div>
       <div class="faq-item rtl" lang="fa">
         <h3>آیا با آپدیت نسخه رسمی آنتی‌گراویتی دسکتاپ، راست‌به‌چپ باقی می‌ماند؟</h3>
-        <p>آپدیت‌های رسمی فایل <code>app.asar</code> را جایگزین می‌کنند؛ هنگام پچ، قلاب آپدیت Electron و repatcher پس‌زمینه برای بازاعمال خودکار تعبیه می‌شوند و در شروع چرخه واقعی <code>before-quit-for-update</code> یک نوتیفیکیشن بومی بی‌صدا با هویت خود Antigravity نمایش می‌دهند بدون آنکه بازگشت برنامه را مسدود کنند. اجرای <code>Launch-All-Antigravity-Mods.bat</code> هم نسخه جدید را شناسایی و دوباره پچ می‌کند. لایه‌های پشتیبان اختیاری میانبر بی‌صدا و تسک <code>AtLogon</code> به‌طور پیش‌فرض خاموش‌اند و فقط با <code>Enable-AutoPatch.bat</code> روشن می‌شوند.</p>
+        <p>آپدیت‌های رسمی فایل <code>app.asar</code> را جایگزین می‌کنند؛ هنگام پچ، قلاب آپدیت Electron و repatcher پس‌زمینه برای بازاعمال خودکار تعبیه می‌شوند و در چرخه واقعی <code>before-quit-for-update</code> هنگام بستن نمونه تازه پس از پایان نصب (یا پیش از پچ در صورت نبود آن) یک نوتیفیکیشن بومی بی‌صدا با هویت خود Antigravity نمایش می‌دهند بدون آنکه بستن یا بازگشت برنامه را به تاخیر بیندازند. اجرای <code>Launch-All-Antigravity-Mods.bat</code> هم نسخه جدید را شناسایی و دوباره پچ می‌کند. لایه‌های پشتیبان اختیاری میانبر بی‌صدا و تسک <code>AtLogon</code> به‌طور پیش‌فرض خاموش‌اند و فقط با <code>Enable-AutoPatch.bat</code> روشن می‌شوند.</p>
       </div>
     </section>
 
     <footer>
       <span>MIT License · Clean-room BiDi by <a href="https://github.com/IRDcode">IRDcode</a> · Offline Vazirmatn (OFL-1.1)</span>
-      <span>v1.5.0 · Live-verified on Google Antigravity Desktop v2.40.0 (Windows)</span>
+      <span>v1.5.1 · Live-verified on Google Antigravity Desktop v2.40.0 (Windows)</span>
     </footer>
   </div>
 </body>

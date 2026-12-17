@@ -8,7 +8,7 @@
 
 # Antigravity Persian RTL
 
-**Hardened offline RTL (right-to-left) layout engine, bundled Vazirmatn variable typography, Light/Dark control drawer, and post-update auto-patch Windows launcher for Google Antigravity Desktop (`v1.5.0`).**
+**Hardened offline RTL (right-to-left) layout engine, bundled Vazirmatn variable typography, Light/Dark control drawer, and post-update auto-patch Windows launcher for Google Antigravity Desktop (`v1.5.1`).**
 
 Google Antigravity Desktop renders chat responses, markdown lists, and composer inputs inside an LTR container (`dir="ltr"`). When Persian (Farsi), Arabic, Kurdish Sorani, Urdu, or Pashto paragraphs contain English filenames, error codes, or commands, word order reverses, ending punctuation jumps to the wrong side, and fallback fonts misalign glyph metrics.
 
@@ -49,7 +49,7 @@ Implemented from scratch in `src/bidi-engine.js` and `src/runtime-patch.js` with
 2. Double-click **`Launch-All-Antigravity-Mods.bat`**.
    - On first run, it verifies Node.js `>= 20`, installs `@electron/asar` if needed, closes Antigravity if open (with prompt), creates an untouched `app.asar.bak` backup, applies the hardened RTL patch, and launches `Antigravity.exe`.
    - On subsequent runs, if `app.asar` is already patched, it starts `Antigravity.exe` immediately.
-   - **Auto-Patch Hook, Native Update Toast & Optional Fallbacks:** Patching registers the mod and embeds an Electron update hook (`before-quit-for-update` / `will-quit`) plus detached background repatcher (`src/post-update-repatch.mjs`) to re-apply mods after Antigravity updates. On `before-quit-for-update`, it emits one silent native Windows toast under Antigravity's registered app identity (`Antigravity is updating` — `Re-applying your mods. Antigravity will reopen automatically.`), bounded and non-blocking so notification errors never delay relaunch, and never shown on manual closes, manual launcher runs, or stale-pending skips. Launching via **`Launch-All-Antigravity-Mods.bat`** also detects unpatched updates (`--if-needed`). Optional Windows fallback layers (silent launcher shortcuts and an `AtLogon` scheduled task) are **off by default** and enabled only via **`Enable-AutoPatch.bat`**.
+   - **Auto-Patch Hook, Native Update Toast & Optional Fallbacks:** Patching registers the mod and embeds an Electron update hook (`before-quit-for-update` / `will-quit`) plus detached background repatcher (`src/post-update-repatch.mjs`) to re-apply mods after Antigravity updates. On `before-quit-for-update`, it emits one silent native Windows toast under Antigravity's registered app identity (`Antigravity is updating` — `Re-applying your mods. Antigravity will reopen automatically.`) when closing the freshly-launched stock instance after the installer finishes (or right before patching if none appears), bounded and non-blocking so notification errors never delay close, patching, or relaunch, and never shown at repatcher start, on manual closes, manual launcher runs, or stale-pending skips. Launching via **`Launch-All-Antigravity-Mods.bat`** also detects unpatched updates (`--if-needed`). Optional Windows fallback layers (silent launcher shortcuts and an `AtLogon` scheduled task) are **off by default** and enabled only via **`Enable-AutoPatch.bat`**.
    - **Standalone vs. Sibling Mode:** Works completely standalone from a fresh GitHub clone with no external parent-folder wrapper needed. If the companion **`antigravity-context-monitor`** repository sits beside this folder, all 6 launcher files below automatically discover it and operate on both mods in registry order (RTL first, then Context Monitor) so neither mod is ever left stale.
 3. Optional: right-click **`Launch-All-Antigravity-Mods.bat`** -> **Send to -> Desktop (create shortcut)** to launch with pre-flight mod checks, or run **`Enable-AutoPatch.bat`** if you want to opt into the silent-shortcut fallback layer.
 
@@ -88,7 +88,7 @@ Settings persist locally to `~/.antigravity-rtl.json`.
 Auto-detection searches standard Antigravity Desktop paths on Windows (`%LOCALAPPDATA%\Programs\antigravity\resources\app.asar`, `%LOCALAPPDATA%\Programs\Antigravity\...`, `%PROGRAMFILES%\...`), macOS (`/Applications/Antigravity.app/Contents/Resources/app.asar`, `~/Applications/...`), and Linux (`/opt/Antigravity/...`, `/opt/antigravity/...`, `/usr/lib/antigravity/...`, `~/.local/share/antigravity/...`). You can also pass `--path <app.asar|install-dir>` explicitly.
 
 > [!NOTE]
-> The `.bat` and PowerShell launcher wrappers are Windows-specific. On macOS and Linux, use the Node CLI commands below. End-to-end live verification in this release (`v1.5.0`) covers **Antigravity Desktop `v2.40.0`** on Windows (backwards-compatible with `v2.31.x`–`v2.40.0` including `BaseWindow`/`hubContents` and `loadHubWindowUrl`); macOS and Linux support the Node CLI path resolution via synthetic ASAR test coverage.
+> The `.bat` and PowerShell launcher wrappers are Windows-specific. On macOS and Linux, use the Node CLI commands below. End-to-end live verification in this release (`v1.5.1`) covers **Antigravity Desktop `v2.40.0`** on Windows (backwards-compatible with `v2.31.x`–`v2.40.0` including `BaseWindow`/`hubContents` and `loadHubWindowUrl`); macOS and Linux support the Node CLI path resolution via synthetic ASAR test coverage.
 
 ```bash
 npm install --omit=dev
@@ -174,7 +174,7 @@ Each repository works standalone from GitHub with its own 6 self-contained launc
 npm test
 ```
 
-Runs the offline Node test suite (`test/patcher.test.mjs`, **26 tests**), verifying synthetic ASAR patching, idempotency, update re-patching, `exact_backup` + `strip_fallback` recovery, pre-write snapshot rollback preserving sibling mods, sibling-aware launcher discovery and Node/`@electron/asar` checks, legacy auto-upgrade, inline-code-first BiDi isolation, Force RTL composer + code exceptions, login-screen hiding & sign-out cleanup, single-drawer mutual exclusion & outside-click/`Escape` close, `WeakSet` listener dedupe, non-destructive `restoreAll`, origin guard enforcement, config sanitization, auto-patch hooks, repatcher lifecycle & Windows update toast semantics, unified `v1.5.0` consistency, ASAR `.unpacked` preservation, and structured error diagnostics.
+Runs the offline Node test suite (`test/patcher.test.mjs`, **26 tests**), verifying synthetic ASAR patching, idempotency, update re-patching, `exact_backup` + `strip_fallback` recovery, pre-write snapshot rollback preserving sibling mods, sibling-aware launcher discovery and Node/`@electron/asar` checks, legacy auto-upgrade, inline-code-first BiDi isolation, Force RTL composer + code exceptions, login-screen hiding & sign-out cleanup, single-drawer mutual exclusion & outside-click/`Escape` close, `WeakSet` listener dedupe, non-destructive `restoreAll`, origin guard enforcement, config sanitization, auto-patch hooks, repatcher lifecycle & Windows update toast semantics, unified `v1.5.1` consistency, ASAR `.unpacked` preservation, and structured error diagnostics.
 
 ---
 

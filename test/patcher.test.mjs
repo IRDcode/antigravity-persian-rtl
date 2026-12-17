@@ -2105,7 +2105,7 @@ test('B13 regression: console-message parser handles details-only, details+extra
     }
 });
 
-test('B14 & B15 regression: pre-write snapshot rollback preserves sibling Context Monitor on write failure, unified version 1.5.0, and cleaned launchers', async () => {
+test('B14 & B15 regression: pre-write snapshot rollback preserves sibling Context Monitor on write failure, unified version 1.5.1, and cleaned launchers', async () => {
     const root = tmpDir();
     const fakeHome = path.join(root, 'home');
     fs.mkdirSync(fakeHome, { recursive: true });
@@ -2114,9 +2114,9 @@ test('B14 & B15 regression: pre-write snapshot rollback preserves sibling Contex
         // 1. Unified RTL version consistency (package.json, DEFAULT_VERSION, PACKAGE_VERSION, PATCH_MARKER, registry)
         const repoRoot = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
         const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
-        assert.equal(pkg.version, '1.5.0');
-        assert.equal(DEFAULT_VERSION, '1.5.0');
-        assert.equal(PACKAGE_VERSION, '1.5.0');
+        assert.equal(pkg.version, '1.5.1');
+        assert.equal(DEFAULT_VERSION, '1.5.1');
+        assert.equal(PACKAGE_VERSION, '1.5.1');
         assert.equal(PATCH_MARKER, '/* ANTIGRAVITY PERSIAN RTL v1.5 */');
 
         // 2. Write fails midway with Context Monitor sibling present -> rollback from pre-write snapshot MUST preserve Context Monitor (NOT overwrite with clean .bak)
@@ -2173,11 +2173,11 @@ test('B14 & B15 regression: pre-write snapshot rollback preserves sibling Contex
         assert.ok(caught2.fix.includes('CRITICAL:'));
         assert.ok(caught2.fix.includes('.prewrite-'));
 
-        // 4. Successful patch records unified 1.5.0 version in registry
+        // 4. Successful patch records unified 1.5.1 version in registry
         const okAsar = await createSampleAsar(path.join(root, 'ok'), withCtx, '2.40.0');
         patchAsar(okAsar, { homeDir: fakeHome, forceRegistry: true });
         const reg = readModsRegistry({ homeDir: fakeHome });
-        assert.equal(reg.mods['antigravity-rtl'].version, '1.5.0');
+        assert.equal(reg.mods['antigravity-rtl'].version, '1.5.1');
 
         // 5. Verify settled 6-file public launcher inventory (no old single-mod names, no parent-folder delegation)
         const settledLaunchers = [
@@ -2842,7 +2842,7 @@ test('Auto-patch hook regression: stale equal-version pending does not spawn on 
     }
 });
 
-test('Auto-patch toast regression: fires once for before-quit-for-update, skips manual/stale-pending paths, escapes XML safely, and completes cycle on notification failure', async () => {
+test('Auto-patch toast regression: fires once at fresh-instance close (or before patching if none), never at start or manual/stale paths, escapes XML safely, and completes cycle on failure', async () => {
     const root = tmpDir();
     try {
         // 1. Exact settled text, XML escaping, and silent audio
@@ -2894,7 +2894,7 @@ test('Auto-patch toast regression: fires once for before-quit-for-update, skips 
         assert.equal(stderrDestroyed, true);
         assert.ok((Date.now() - tHang0) < 2000, 'Toast timeout must remain bounded');
 
-        // 3. Fires ONCE for before-quit-for-update
+        // 3. Fires ONCE at fresh-instance close (never at repatcher start) and never delays close/patch/relaunch
         const baseUtils = 'function loadHubWindowUrl() {}\nmodule.exports = (win, url, hubContents) => {\n    void loadHubWindowUrl(win, url, { skipBootstrapMint: false });\n    return win;\n};\n';
         const home1 = path.join(root, 'h1');
         const install1 = path.join(root, 'app1');
@@ -2910,7 +2910,12 @@ test('Auto-patch toast regression: fires once for before-quit-for-update, skips 
 
         const toastEvents1 = [];
         const relaunched1 = [];
+        const timeline1 = [];
         let ticks1 = 0;
+        let installerTicks1 = 0;
+        let newExeRunning1 = true;
+        let toastSettled1 = false;
+        let resolveToast1 = null;
         const res1 = await runPostUpdateRepatch({
             homeDir: home1,
             parentPid: 111,
@@ -2924,16 +2929,46 @@ test('Auto-patch toast regression: fires once for before-quit-for-update, skips 
             settleMs: 10,
             isParentAlive: () => {
                 ticks1 += 1;
+                if (ticks1 === 1) timeline1.push('wait_parent');
                 if (ticks1 === 2) fs.copyFileSync(stagedV241, asar1);
                 return ticks1 < 2;
             },
-            isInstallerRunning: () => false,
-            isExeRunning: () => false,
-            launchExe: (exe) => relaunched1.push(exe),
-            runPatchMod: (_mod, target) => JSON.stringify(patchAsar(target, { ifNeeded: true, homeDir: home1, forceRegistry: true })),
+            isInstallerRunning: () => {
+                installerTicks1 += 1;
+                if (installerTicks1 === 1) {
+                    timeline1.push('wait_installer');
+                    assert.equal(toastEvents1.length, 0, 'Toast must NOT fire at repatcher start');
+                    return true;
+                }
+                timeline1.push('installer_done');
+                return false;
+            },
+            isExeRunning: () => {
+                if (newExeRunning1) timeline1.push('detected_new_instance');
+                return newExeRunning1;
+            },
+            stopExe: async () => {
+                timeline1.push('stop_new_instance');
+                newExeRunning1 = false;
+                return true;
+            },
+            launchExe: (exe) => {
+                timeline1.push('relaunch');
+                assert.equal(toastSettled1, false, 'Close, patch, and relaunch must not wait for toast completion');
+                relaunched1.push(exe);
+                setTimeout(() => {
+                    toastSettled1 = true;
+                    resolveToast1({ ok: true, aumid: 'electron.app.Antigravity' });
+                }, 25);
+            },
+            runPatchMod: (_mod, target) => {
+                timeline1.push('patch_mod');
+                return JSON.stringify(patchAsar(target, { ifNeeded: true, homeDir: home1, forceRegistry: true }));
+            },
             notifyToast: (payload) => {
+                timeline1.push('toast');
                 toastEvents1.push(payload);
-                return { ok: true, aumid: 'electron.app.Antigravity' };
+                return new Promise((resolve) => { resolveToast1 = resolve; });
             }
         });
         assert.equal(res1.ok, true);
@@ -2942,37 +2977,182 @@ test('Auto-patch toast regression: fires once for before-quit-for-update, skips 
         assert.equal(toastEvents1[0].title, UPDATE_TOAST_TITLE);
         assert.equal(toastEvents1[0].body, UPDATE_TOAST_BODY);
         assert.equal(relaunched1.length, 1);
+        assert.equal(toastSettled1, true);
+        assert.deepEqual(timeline1, [
+            'wait_parent',
+            'wait_installer',
+            'installer_done',
+            'detected_new_instance',
+            'toast',
+            'stop_new_instance',
+            'patch_mod',
+            'relaunch'
+        ]);
         const log1 = fs.readFileSync(getLogPath(home1), 'utf8');
+        assert.ok(log1.includes('"event":"CLOSE_NEW_INSTANCE"'));
         assert.ok(log1.includes('"event":"UPDATE_TOAST_OK"'));
         assert.ok(log1.includes('"event":"DONE"'));
+        assert.ok(log1.indexOf('"event":"CLOSE_NEW_INSTANCE"') < log1.indexOf('"event":"PATCH_MOD_OK"'));
 
-        // 4. Never fires for manual, will-quit-pending, or stale-pending / non-update paths
+        // 4. Fires ONCE after installer wait completes and BEFORE patching when NO fresh instance appears
+        const home2 = path.join(root, 'h2');
+        const install2 = path.join(root, 'app2');
+        const resources2 = path.join(install2, 'resources');
+        fs.mkdirSync(home2, { recursive: true });
+        fs.mkdirSync(resources2, { recursive: true });
+        const fakeExe2 = path.join(install2, 'Antigravity.exe');
+        fs.writeFileSync(fakeExe2, 'fake');
+        const asar2 = await createSampleAsar(resources2, baseUtils, '2.40.0');
+        patchAsar(asar2, { ifNeeded: true, homeDir: home2, forceRegistry: true });
+        const prevHash2 = sha256File(asar2);
+        const stagedV242 = await createSampleAsar(path.join(root, 'stage2'), baseUtils + '// 2.42.0\n', '2.42.0');
+
+        const toastEvents2 = [];
+        const relaunched2 = [];
+        const timeline2 = [];
+        let ticks2 = 0;
+        let installerTicks2 = 0;
+        const res2 = await runPostUpdateRepatch({
+            homeDir: home2,
+            parentPid: 112,
+            asarPath: asar2,
+            prevHash: prevHash2,
+            prevVersion: '2.40.0',
+            exePath: fakeExe2,
+            reason: 'before-quit-for-update',
+            timeoutMs: 10000,
+            pollIntervalMs: 25,
+            settleMs: 10,
+            isParentAlive: () => {
+                ticks2 += 1;
+                if (ticks2 === 1) timeline2.push('wait_parent');
+                if (ticks2 === 2) fs.copyFileSync(stagedV242, asar2);
+                return ticks2 < 2;
+            },
+            isInstallerRunning: () => {
+                installerTicks2 += 1;
+                if (installerTicks2 === 1) {
+                    timeline2.push('wait_installer');
+                    assert.equal(toastEvents2.length, 0, 'Toast must NOT fire at repatcher start');
+                    return true;
+                }
+                timeline2.push('installer_done');
+                return false;
+            },
+            isExeRunning: () => false,
+            launchExe: (exe) => {
+                timeline2.push('relaunch');
+                relaunched2.push(exe);
+            },
+            runPatchMod: (_mod, target) => {
+                timeline2.push('patch_mod');
+                return JSON.stringify(patchAsar(target, { ifNeeded: true, homeDir: home2, forceRegistry: true }));
+            },
+            notifyToast: (payload) => {
+                timeline2.push('toast');
+                toastEvents2.push(payload);
+                return { ok: true, aumid: 'electron.app.Antigravity' };
+            }
+        });
+        assert.equal(res2.ok, true);
+        assert.equal(res2.outcome, 'patched');
+        assert.equal(toastEvents2.length, 1);
+        assert.equal(relaunched2.length, 1);
+        assert.deepEqual(timeline2, [
+            'wait_parent',
+            'wait_installer',
+            'installer_done',
+            'toast',
+            'patch_mod',
+            'relaunch'
+        ]);
+        const log2 = fs.readFileSync(getLogPath(home2), 'utf8');
+        assert.equal(log2.includes('"event":"CLOSE_NEW_INSTANCE"'), false);
+        assert.ok(log2.includes('"event":"UPDATE_TOAST_OK"'));
+        assert.ok(log2.includes('"event":"DONE"'));
+
+        // 5. Never fires for manual, will-quit-pending, stale/version-locked, or early-abort paths
         for (const nonUpdateReason of ['manual', 'will-quit-pending', 'unknown']) {
             const homeSkip = path.join(root, `h_${nonUpdateReason}`);
-            const asarSkip = path.join(root, `asar_${nonUpdateReason}.asar`);
+            const installSkip = path.join(root, `app_${nonUpdateReason}`);
+            const resourcesSkip = path.join(installSkip, 'resources');
             fs.mkdirSync(homeSkip, { recursive: true });
-            fs.writeFileSync(asarSkip, 'updated');
+            fs.mkdirSync(resourcesSkip, { recursive: true });
+            const fakeExeSkip = path.join(installSkip, 'Antigravity.exe');
+            fs.writeFileSync(fakeExeSkip, 'fake');
+            const asarSkip = await createSampleAsar(resourcesSkip, baseUtils, '2.40.0');
+            patchAsar(asarSkip, { ifNeeded: true, homeDir: homeSkip, forceRegistry: true });
+            const prevHashSkip = sha256File(asarSkip);
+            const stagedSkip = await createSampleAsar(path.join(root, `stage_${nonUpdateReason}`), baseUtils + `// ${nonUpdateReason}\n`, '2.41.0');
+            fs.copyFileSync(stagedSkip, asarSkip);
+
+            let exeSkipRunning = true;
             const skipCalls = [];
-            await runPostUpdateRepatch({
+            const skipRes = await runPostUpdateRepatch({
                 homeDir: homeSkip,
                 asarPath: asarSkip,
-                prevHash: '0'.repeat(64),
+                prevHash: prevHashSkip,
                 prevVersion: '2.40.0',
+                exePath: fakeExeSkip,
                 reason: nonUpdateReason,
                 timeoutMs: 5000,
                 pollIntervalMs: 20,
                 settleMs: 10,
                 skipRelaunch: true,
                 isInstallerRunning: () => false,
-                isExeRunning: () => false,
+                isExeRunning: () => exeSkipRunning,
+                stopExe: async () => { exeSkipRunning = false; return true; },
+                runPatchMod: (_mod, target) => JSON.stringify(patchAsar(target, { ifNeeded: true, homeDir: homeSkip, forceRegistry: true })),
                 notifyToast: (p) => { skipCalls.push(p); return { ok: true }; }
             });
+            assert.equal(skipRes.outcome, 'patched');
             assert.equal(skipCalls.length, 0, `Toast must NOT fire for reason=${nonUpdateReason}`);
             const skipLog = fs.readFileSync(getLogPath(homeSkip), 'utf8');
             assert.equal(skipLog.includes('UPDATE_TOAST_'), false);
         }
 
-        // 5. Notification failure (sync throw or async reject) NEVER blocks or fails the repatch cycle
+        // Duplicate version-locked update run must also emit zero toasts
+        fs.copyFileSync(stagedV241, asar1);
+        const lockedToastCalls = [];
+        const lockedRes = await runPostUpdateRepatch({
+            homeDir: home1,
+            asarPath: asar1,
+            prevHash: prevHash1,
+            prevVersion: '2.40.0',
+            exePath: fakeExe1,
+            reason: 'before-quit-for-update',
+            timeoutMs: 5000,
+            pollIntervalMs: 20,
+            settleMs: 10,
+            isInstallerRunning: () => false,
+            isExeRunning: () => true,
+            notifyToast: (p) => { lockedToastCalls.push(p); return { ok: true }; }
+        });
+        assert.equal(lockedRes.outcome, 'skipped_version_locked');
+        assert.equal(lockedToastCalls.length, 0);
+
+        // Early abort when ASAR never changes must emit zero toasts (proves no toast at repatcher start)
+        const homeAbort = path.join(root, 'h_abort');
+        fs.mkdirSync(homeAbort, { recursive: true });
+        const abortToastCalls = [];
+        const abortRes = await runPostUpdateRepatch({
+            homeDir: homeAbort,
+            asarPath: asar1,
+            prevHash: sha256File(asar1),
+            prevVersion: '2.41.0',
+            exePath: fakeExe1,
+            reason: 'before-quit-for-update',
+            timeoutMs: 80,
+            pollIntervalMs: 20,
+            settleMs: 10,
+            isInstallerRunning: () => false,
+            isExeRunning: () => false,
+            notifyToast: (p) => { abortToastCalls.push(p); return { ok: true }; }
+        });
+        assert.equal(abortRes.outcome, 'timeout_asar_unchanged');
+        assert.equal(abortToastCalls.length, 0);
+
+        // 6. Notification failure (sync throw or async reject) NEVER blocks or fails the repatch cycle
         for (const mode of ['sync_throw', 'async_reject']) {
             const homeErr = path.join(root, `h_${mode}`);
             const installErr = path.join(root, `app_${mode}`);
@@ -2987,6 +3167,7 @@ test('Auto-patch toast regression: fires once for before-quit-for-update, skips 
             const stagedErr = await createSampleAsar(path.join(root, `stage_${mode}`), baseUtils + `// ${mode}\n`, '2.41.0');
 
             let ticksErr = 0;
+            let exeErrRunning = mode === 'sync_throw';
             const relaunchedErr = [];
             const resErr = await runPostUpdateRepatch({
                 homeDir: homeErr,
@@ -3005,7 +3186,8 @@ test('Auto-patch toast regression: fires once for before-quit-for-update, skips 
                     return ticksErr < 2;
                 },
                 isInstallerRunning: () => false,
-                isExeRunning: () => false,
+                isExeRunning: () => exeErrRunning,
+                stopExe: async () => { exeErrRunning = false; return true; },
                 launchExe: (exe) => relaunchedErr.push(exe),
                 runPatchMod: (_mod, target) => JSON.stringify(patchAsar(target, { ifNeeded: true, homeDir: homeErr, forceRegistry: true })),
                 notifyToast: () => {

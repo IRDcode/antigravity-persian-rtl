@@ -1,6 +1,6 @@
 {
   "name": "antigravity-persian-rtl",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "type": "module",
   "description": "Hardened offline Persian & Arabic RTL layout engine, Context Monitor-styled Light/Dark drawer, and post-update auto-patch Windows launcher for Google Antigravity Desktop.",
   "keywords": [

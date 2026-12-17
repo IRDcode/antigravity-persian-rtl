@@ -471,23 +471,16 @@ export async function runPostUpdateRepatch(options = {}) {
 
     let toastTriggered = false;
     let toastPromise = null;
-    const flushToast = async () => {
-        if (!toastPromise) return;
-        const p = toastPromise;
-        toastPromise = null;
-        await p.catch(() => {});
-    };
-
-    try {
-        if (reason === 'before-quit-for-update' && !options.skipToast && !toastTriggered) {
-            toastTriggered = true;
-            toastPromise = Promise.resolve()
-                .then(() => notifyToast({
-                    title: UPDATE_TOAST_TITLE,
-                    body: UPDATE_TOAST_BODY,
-                    timeoutMs: toastTimeoutMs,
-                    platform: options.platform
-                }))
+    const triggerUpdateToast = () => {
+        if (reason !== 'before-quit-for-update' || options.skipToast || toastTriggered) return;
+        toastTriggered = true;
+        try {
+            toastPromise = Promise.resolve(notifyToast({
+                title: UPDATE_TOAST_TITLE,
+                body: UPDATE_TOAST_BODY,
+                timeoutMs: toastTimeoutMs,
+                platform: options.platform
+            }))
                 .then((res) => {
                     const out = res && typeof res === 'object' ? res : { ok: Boolean(res) };
                     if (out.ok) {
@@ -506,8 +499,20 @@ export async function runPostUpdateRepatch(options = {}) {
                     appendAutoPatchLog('UPDATE_TOAST_ERROR', { error: msg }, { homeDir });
                     return { ok: false, error: msg };
                 });
+        } catch (err) {
+            const msg = err && err.message ? err.message : String(err);
+            appendAutoPatchLog('UPDATE_TOAST_ERROR', { error: msg }, { homeDir });
+            toastPromise = Promise.resolve({ ok: false, error: msg });
         }
+    };
+    const flushToast = async () => {
+        if (!toastPromise) return;
+        const p = toastPromise;
+        toastPromise = null;
+        await p.catch(() => {});
+    };
 
+    try {
         // 1. Wait for current Antigravity parent PID to exit
         if (parentPid > 0) {
             appendAutoPatchLog('WAIT_PARENT', { parentPid }, { homeDir });
@@ -695,6 +700,7 @@ export async function runPostUpdateRepatch(options = {}) {
         let closedNewInstance = false;
         if (exePath && checkExeRunning(exePath)) {
             appendAutoPatchLog('CLOSE_NEW_INSTANCE', { exePath }, { homeDir });
+            triggerUpdateToast();
             const stopped = await stopExe(exePath);
             closedNewInstance = stopped;
             if (!stopped) {
@@ -705,6 +711,7 @@ export async function runPostUpdateRepatch(options = {}) {
         }
 
         // 7. Patch every registered mod in canonical order
+        triggerUpdateToast();
         const modResults = [];
         let anySucceeded = false;
         for (const mod of mods) {
