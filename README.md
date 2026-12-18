@@ -37,7 +37,7 @@ Implemented from scratch in `src/bidi-engine.js` and `src/runtime-patch.js` with
 
 ## Requirements
 
-- **Google Antigravity Desktop** (live-verified on **Antigravity Desktop `v2.40.0`**, backwards-compatible with `v2.31.x`–`v2.40.0`, Windows 10/11 x64)
+- **Google Antigravity Desktop** (live-verified on **Antigravity Desktop `v2.41.3`**, backwards-compatible with `v2.31.x`–`v2.41.3`, Windows 10/11 x64)
 - **Node.js `>= 20.0.0`** (`winget install OpenJS.NodeJS.LTS` or [nodejs.org](https://nodejs.org/))
 - First run installs the single production dependency (`@electron/asar`) automatically if missing. No runtime internet connection is ever required after installation.
 
@@ -88,7 +88,7 @@ Settings persist locally to `~/.antigravity-rtl.json`.
 Auto-detection searches standard Antigravity Desktop paths on Windows (`%LOCALAPPDATA%\Programs\antigravity\resources\app.asar`, `%LOCALAPPDATA%\Programs\Antigravity\...`, `%PROGRAMFILES%\...`), macOS (`/Applications/Antigravity.app/Contents/Resources/app.asar`, `~/Applications/...`), and Linux (`/opt/Antigravity/...`, `/opt/antigravity/...`, `/usr/lib/antigravity/...`, `~/.local/share/antigravity/...`). You can also pass `--path <app.asar|install-dir>` explicitly.
 
 > [!NOTE]
-> The `.bat` and PowerShell launcher wrappers are Windows-specific. On macOS and Linux, use the Node CLI commands below. End-to-end live verification in this release (`v1.5.1`) covers **Antigravity Desktop `v2.40.0`** on Windows (backwards-compatible with `v2.31.x`–`v2.40.0` including `BaseWindow`/`hubContents` and `loadHubWindowUrl`); macOS and Linux support the Node CLI path resolution via synthetic ASAR test coverage.
+> The `.bat` and PowerShell launcher wrappers are Windows-specific. On macOS and Linux, use the Node CLI commands below. End-to-end live verification in this release (`v1.5.1`) covers **Antigravity Desktop `v2.41.3`** on Windows (backwards-compatible with `v2.31.x`–`v2.41.3` including `BaseWindow`/`hubContents` and `loadHubWindowUrl`); macOS and Linux support the Node CLI path resolution via synthetic ASAR test coverage.
 
 ```bash
 npm install --omit=dev
@@ -160,7 +160,7 @@ Every launcher and CLI failure prints an explicit error code, root cause, and ex
 
 Need real-time visibility into how full each session's context window is across Antigravity's models (`128k` GPT-OSS, `200k` Claude 5.5, and `1M` Gemini / Orchestrator)? Check out the companion extension:
 
-- **[antigravity-context-monitor](https://github.com/IRDcode/antigravity-context-monitor)** (`v2.1.0`) — Passive offline Context Window Monitor across 36 built-in official models (`Alt+C` titlebar live meter with cold-start loading state + native Light/Dark Sidecar AUX pane), 7-category token breakdown (`System`, `MCP`, `Skills`, `Files`, `Terminal`, `Messages`, `Reasoning & Subagents`), prompt cache telemetry, and cross-model handoff overflow guard.
+- **[antigravity-context-monitor](https://github.com/IRDcode/antigravity-context-monitor)** (`v2.1.1`) — Passive offline Context Window Monitor across 36 built-in official models (`Alt+C` titlebar live meter with cold-start loading state + native Light/Dark Sidecar AUX pane), 7-category token breakdown (`System`, `MCP`, `Skills`, `Files`, `Terminal`, `Messages`, `Reasoning & Subagents`), prompt cache telemetry, and cross-model handoff overflow guard.
 
 Both mods use disjoint marker blocks in `dist/utils.js` and preserve `app.asar.bak`, allowing installation, upgrades, or removal in any order without interfering with one another.
 
